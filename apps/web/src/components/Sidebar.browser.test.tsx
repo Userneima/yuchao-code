@@ -533,6 +533,14 @@ describe("sidebar child threads", () => {
         id: ThreadId.make(id),
         projectId: activeProject.id,
         title,
+        runtime: {
+          status: "running",
+          activeRunId: RunId.make("child-run"),
+          providerInstanceId: ProviderInstanceId.make("codex"),
+          providerName: "codex",
+          lastError: null,
+          updatedAt: "2026-06-20T00:05:00.000Z",
+        },
         lineage: {
           rootThreadId: parent.id,
           parentThreadId: parent.id,
@@ -595,17 +603,22 @@ describe("sidebar child threads", () => {
       </SidebarProvider>,
     );
     const line = screen.getByTestId("sidebar-child-threads-line");
-    await expect.element(line).toHaveTextContent("1 subagent");
+    await expect.element(line).toHaveTextContent("1 subagent, working");
     await userEvent.click(line);
     const row = screen.getByTestId("sidebar-child-thread");
-    await expect.element(row).toHaveTextContent("Delegated child");
+    await expect.element(row.getByText("Delegated child")).toBeVisible();
     expect(screen.getByText("Native child").elements()).toHaveLength(0);
 
     await userEvent.click(row, { button: "right" });
     await vi.waitFor(() => expect(show).toHaveBeenCalledTimes(1));
     const ids = (show.mock.lastCall![0] as ReadonlyArray<{ id: string }>).map((item) => item.id);
     expect(ids).toContain("archive");
-    expect(ids).toContain("make-independent");
+    expect(show.mock.lastCall![0]).toContainEqual(
+      expect.objectContaining({ id: "make-independent" }),
+    );
+    expect(show.mock.lastCall![0]).not.toContainEqual(
+      expect.objectContaining({ id: "make-independent", disabled: true }),
+    );
     expect(row.element().getAttribute("draggable")).toBe("true");
     const dataTransfer = new DataTransfer();
     row.element().dispatchEvent(new DragEvent("dragstart", { bubbles: true, dataTransfer }));

@@ -1100,6 +1100,26 @@ it("excludes subagents from navigation, search and ordering while retaining user
       (thread) => thread.id,
     ),
   ).toEqual([fork.id, root.id]);
+  const independent = {
+    ...child,
+    lineage: { parentThreadId: null, rootThreadId: child.id, relationshipToParent: null },
+    runtime: {
+      status: "running" as const,
+      activeRunId: RunId.make("active-child"),
+      providerInstanceId: ProviderInstanceId.make("codex"),
+      providerName: "Codex",
+      lastError: null,
+      updatedAt: NOW,
+    },
+  };
+  expect(
+    buildThreadListV2Items({
+      threads: [root, independent],
+      environmentId: null,
+      searchQuery: "Child",
+      now: NOW,
+    }).items.map((item) => item.thread.id),
+  ).toEqual([child.id]);
 });
 
 const BASE_MS = Date.parse(NOW);

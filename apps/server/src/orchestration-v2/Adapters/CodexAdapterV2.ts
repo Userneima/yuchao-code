@@ -2606,6 +2606,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
         const threadClosings = new Map<string, Deferred.Deferred<void>>();
         // Codex keeps a loaded thread's config overrides across an in-place thread/resume, and
         // fails every turn once one names a stdio MCP server the config no longer defines.
+        const loadedSubagentThreads = new Set<string>();
         const pinnedStdioMcpServers = new Map<string, ReadonlySet<string>>();
         const pinStdioMcpServers = (nativeThreadId: string, names: ReadonlyArray<string>) => {
           pinnedStdioMcpServers.set(
@@ -6140,6 +6141,7 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             const closing = threadClosings.get(payload.threadId);
             threadClosings.delete(payload.threadId);
             mcpRecovery.close(payload.threadId);
+            loadedSubagentThreads.delete(payload.threadId);
             pinnedStdioMcpServers.delete(payload.threadId);
             if (closing !== undefined) yield* Deferred.succeed(closing, undefined);
           }).pipe(
@@ -8562,25 +8564,32 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
             const stdioMcpServers =
               config === undefined ? undefined : codexStdioMcpServerNames(config.mcp_servers);
             const pinned = pinnedStdioMcpServers.get(threadId);
+            const detached = loadedSubagentThreads.has(threadId) && mcpSession?.subagent === false;
+            const refreshTools =
+              detached &&
+              !(yield* runtime.hasPendingBackgroundWorkForThread!(turnInput.providerThread));
             if (
-              stdioMcpServers !== undefined &&
-              pinned !== undefined &&
-              [...pinned].some((name) => !stdioMcpServers.includes(name))
+              refreshTools ||
+              (stdioMcpServers !== undefined &&
+                pinned !== undefined &&
+                [...pinned].some((name) => !stdioMcpServers.includes(name)))
             ) {
-              // Only a fresh load drops the removed server's override. Like withLoadedThread,
+              // A fresh load refreshes the MCP tool list and drops removed overrides. Like withLoadedThread,
               // resume with the thread's saved model and cwd.
               yield* unsubscribeNativeThread(threadId);
               pinnedStdioMcpServers.delete(threadId);
-              yield* resumeNativeThread(threadId, stdioMcpServers, {
+              yield* resumeNativeThread(threadId, stdioMcpServers ?? [], {
                 excludeTurns: true,
                 ...codexThreadRuntimeParams({
                   threadId: turnInput.threadId,
                   mcpSession,
-                  stdioMcpServers,
+                  stdioMcpServers: stdioMcpServers ?? [],
                   reasoningEffort: codexReasoningEffort(models, turnInput.modelSelection),
                 }),
               }).pipe(withAppServerDeadline("thread/resume"));
             }
+            if (mcpSession?.subagent) loadedSubagentThreads.add(threadId);
+            else if (refreshTools) loadedSubagentThreads.delete(threadId);
             const turnStartParams = yield* buildCodexTurnStartParams({
               cyberAccess: codexCyberAccess(models, turnInput.modelSelection.model),
               models,
@@ -9033,13 +9042,15 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
                       runtimePolicy: threadInput.runtimePolicy,
                       reasoningEffort: codexReasoningEffort(models, threadInput.modelSelection),
                     }),
-                    threadSource: IdAllocator.isDelegatedTaskThread(threadInput.threadId)
-                      ? "subagent"
-                      : "user",
+                    threadSource: mcpSession?.subagent === true ? "subagent" : "user",
                   })
                   .pipe(
                     Effect.tap((response) =>
-                      Effect.sync(() => pinStdioMcpServers(response.thread.id, stdioMcpServers)),
+                      Effect.sync(() => {
+                        pinStdioMcpServers(response.thread.id, stdioMcpServers);
+                        if (mcpSession?.subagent === true)
+                          loadedSubagentThreads.add(response.thread.id);
+                      }),
                     ),
                   ),
               ),

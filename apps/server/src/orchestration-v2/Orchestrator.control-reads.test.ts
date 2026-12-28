@@ -1569,7 +1569,7 @@ it.effect("wakes the parent once when its delegated task asks a question", () =>
   }).pipe(Effect.provide(DelegatedTaskQuestionReactor.layer.pipe(Layer.provideMerge(layerTest)))),
 );
 
-it.effect.each([false])("drops a stale question wake (missed terminal event: %s)", (missedEvent) =>
+it.effect.each([false, true, "detach"] as const)("stale question wake (%s)", (missedEvent) =>
   Effect.gen(function* () {
     const orchestrator = yield* Orchestrator.OrchestratorV2;
     const projections = yield* ProjectionStore.ProjectionStoreV2;
@@ -1647,6 +1647,43 @@ it.effect.each([false])("drops a stale question wake (missed terminal event: %s)
         .getThreadRecords(parentThreadId, ["runs"])
         .pipe(Effect.map(({ runs }) => runs.find((run) => run.userMessageId === wake.id)));
     assert.equal((yield* wakeRun())?.status, "queued");
+
+    if (missedEvent === "detach") {
+      yield* orchestrator.dispatch({
+        type: "thread.make-independent",
+        commandId: CommandId.make("detach-question"),
+        threadId: task.childThreadId!,
+      });
+      assert.equal((yield* wakeRun())?.status, "cancelled");
+      assert.equal(
+        (yield* projections.getRuntimeRequest(task.childThreadId!, question.payload.id))?.status,
+        "pending",
+      );
+      const answered = {
+        ...question,
+        id: EventId.make("event:independent-answer"),
+        payload: { ...question.payload, status: "resolved" as const, resolvedAt: now },
+      };
+      const another = {
+        ...question,
+        id: EventId.make("event:independent-question"),
+        payload: { ...question.payload, id: RuntimeRequestId.make("request:independent") },
+      };
+      const completed = {
+        ...question,
+        type: "run.updated" as const,
+        threadId: parentThreadId,
+        runId: parentRun.id,
+        id: EventId.make("event:independent-parent-completed"),
+        payload: { ...parentRun, status: "completed" as const, completedAt: now },
+      };
+      yield* eventSink.write({ events: [answered, another, completed] });
+      yield* reactor.handle(answered);
+      yield* reactor.handle(another);
+      yield* reactor.handle(completed);
+      assert.equal((yield* projections.getThreadRecords(parentThreadId, ["runs"])).runs.length, 2);
+      return;
+    }
 
     // The child finishes without ever resolving its message-capability question.
     const childCompleted = {

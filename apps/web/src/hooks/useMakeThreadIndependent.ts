@@ -1,8 +1,5 @@
 import { canMakeThreadIndependent, AuthOrchestrationOperateScope } from "@t3tools/contracts";
-import {
-  threadRuntimeCanArchive,
-  type EnvironmentThreadShell,
-} from "@t3tools/client-runtime/state/models";
+import { type EnvironmentThreadShell } from "@t3tools/client-runtime/state/models";
 import {
   isAtomCommandInterrupted,
   settlePromise,
@@ -38,18 +35,11 @@ export function useMakeThreadIndependent() {
       !readEnvironmentScope(thread.environmentId, AuthOrchestrationOperateScope)
     )
       return false;
-    if (!threadRuntimeCanArchive(thread.runtime)) {
-      toastManager.add({
-        type: "error",
-        title: gt`Wait for the thread to finish before making it independent.`,
-      });
-      return false;
-    }
     const confirmed = await settlePromise(() =>
       api.dialogs.confirm(
         [
           gt`Make “${{ title: thread.title }}” an independent thread?`,
-          gt`It will appear in its project with its history intact. The link to the parent cannot be restored.`,
+          gt`History is kept and work in progress continues. This thread will stop reporting to its parent. This cannot be undone.`,
         ].join("\n"),
       ),
     );

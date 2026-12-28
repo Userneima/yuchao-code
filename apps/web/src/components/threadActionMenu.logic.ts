@@ -222,7 +222,6 @@ export function buildThreadActionMenuItems(
             id: "make-independent" as const,
             label: resolve(msg("Make independent")),
             icon: "arrow-up-right",
-            disabled: state.isRunning,
           },
         ]
       : []),

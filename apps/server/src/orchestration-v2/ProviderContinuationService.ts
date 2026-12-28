@@ -41,6 +41,7 @@ function currentDelegatedCompletionDelivery(
     sourceRun?.delegatedCompletion?.disposition !== "open" ||
     delivery === null ||
     delivery === undefined ||
+    delivery.taskIds.length === 0 ||
     delivery.generation !== completion.generation ||
     delivery.messageId !== completion.messageId ||
     (alreadyDispatched && !isUndeliveredMailboxSteer(projection, completion.messageId))

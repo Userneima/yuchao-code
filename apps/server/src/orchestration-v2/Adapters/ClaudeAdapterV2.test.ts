@@ -571,6 +571,10 @@ describe("ClaudeAdapterV2 MCP query overrides", () => {
         path === undefined ? undefined : workspace(path),
       );
     assert.equal(keyFor(), initialKey);
+    assert.notEqual(
+      ClaudeAdapterV2.claudeEffectiveQueryPolicyKey(queryPolicy, { ...overrides, subagent: true }),
+      ClaudeAdapterV2.claudeEffectiveQueryPolicyKey(queryPolicy, { ...overrides, subagent: false }),
+    );
     assert.notEqual(keyFor("/repos/api"), initialKey);
     assert.notEqual(keyFor("/repos/api"), keyFor("/repos/api-moved"));
     assert.equal(keyFor("/repos/api"), keyFor("/repos/api"));
@@ -2998,7 +3002,8 @@ describe("ClaudeAdapterV2 MCP credential channel", () => {
     Effect.gen(function* () {
       const runner = yield* ClaudeAdapterV2.ClaudeAgentSdkQueryRunner;
       return yield* runner.open({
-        threadId: ThreadId.make("thread-claude-mcp-channel"),
+        threadId: ThreadId.make("thread:delegated-task:claude-mcp-channel"),
+        subagent: false,
         providerSessionId: ProviderSessionId.make("provider-session-claude-mcp-channel"),
         options: {
           ...ClaudeAdapterV2.makeClaudeQueryOptions({
@@ -3038,6 +3043,7 @@ describe("ClaudeAdapterV2 MCP credential channel", () => {
         { title: "Existing T3 title" },
       );
       const spawned = JSON.stringify(cli.spawns);
+      assert.notInclude(spawned, "T3CODE_IS_SUBAGENT");
       assert.notInclude(spawned, "--title");
       assert.notInclude(spawned, "--mcp-config");
       assert.notInclude(spawned, "dummy-mcp-credential");

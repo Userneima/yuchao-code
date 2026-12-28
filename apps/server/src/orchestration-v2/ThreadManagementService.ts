@@ -1917,7 +1917,7 @@ const make = Effect.gen(function* () {
   };
 
   const stopDelegatedTasks: ThreadManagementServiceShape["stopDelegatedTasks"] = Effect.fn(
-    "ThreadManagementService.stopDelegatedTasks",
+    "ThreadManagementService.stopDescendants",
   )(function* (input) {
     const { subagents } = yield* orchestrator.getThreadRecords(input.threadId, ["subagents"]);
     const failures: Array<
@@ -1977,7 +1977,10 @@ const make = Effect.gen(function* () {
       yield* Effect.gen(function* () {
         let shouldStop = activeChildThreadIds.has(threadId);
         let hasAppOwnedChildren = true;
-        if (!shouldStop) {
+        if (shouldStop) {
+          const child = yield* orchestrator.getThreadRecords(threadId, []);
+          if (child.thread.lineage.parentThreadId !== input.threadId) return;
+        } else {
           const child = yield* orchestrator.getThreadRecords(
             threadId,
             ["runs", "providerThreads", "turnItems", "subagents"],
@@ -2121,7 +2124,11 @@ const make = Effect.gen(function* () {
     settleAfterRun,
     settleThread,
     interruptThread,
-    stopDelegatedTasks,
+    stopDelegatedTasks: Effect.fn("ThreadManagementService.stopDelegatedTasks")((input) =>
+      stopDelegatedTasks(input).pipe(
+        Effect.provideService(ThreadCommandExecutor.DelegatedStopAncestor, input.threadId),
+      ),
+    ),
     stopWorkflow,
     forceStopThread,
     awaitBackgroundTasks,

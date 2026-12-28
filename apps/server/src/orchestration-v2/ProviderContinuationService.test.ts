@@ -48,7 +48,10 @@ const request = (
   ...(dispatchIfCurrent === undefined ? {} : { dispatchIfCurrent }),
 });
 
-const delegatedProjection = (disposition: "open" | "stopped" | "disposed" = "open") =>
+const delegatedProjection = (
+  disposition: "open" | "stopped" | "disposed" = "open",
+  taskIds = ["node-provider-continuation-first", "node-provider-continuation-second"],
+) =>
   ({
     ...projection,
     runs: [
@@ -60,7 +63,7 @@ const delegatedProjection = (disposition: "open" | "stopped" | "disposed" = "ope
           delivery: {
             generation: 1,
             messageId: delegatedMessageId,
-            taskIds: ["node-provider-continuation-first", "node-provider-continuation-second"],
+            taskIds,
           },
         },
       },
@@ -114,10 +117,10 @@ function layerTest(input: {
 }
 
 describe("ProviderContinuationService", () => {
-  it.effect("recovers an unaccepted persisted steer using the same delivery identity", () =>
+  it.effect.each([false, true])("recovers pending steer (detached: %s)", (detached) =>
     Effect.gen(function* () {
       const dispatched = yield* Queue.unbounded<unknown>();
-      const original = delegatedProjection();
+      const original = delegatedProjection("open", detached ? [] : undefined);
       const interruptedRunId = RunId.make("interrupted-mailbox-run");
       const recovered = {
         ...original,
@@ -147,6 +150,15 @@ describe("ProviderContinuationService", () => {
           delivery: "message_text",
           delegatedCompletion: { parentRunId, generation: 1, messageId: delegatedMessageId },
         });
+        if (detached) {
+          // Per-thread requests run in order. The next real request must arrive first.
+          yield* requests.offer({
+            ...request(undefined, "Next request"),
+            delivery: "message_text",
+          });
+          assert.deepInclude(yield* Queue.take(dispatched), { text: "Next request" });
+          return;
+        }
         const command = (yield* Queue.take(dispatched)) as {
           messageId: MessageId;
           delegatedCompletion: { generation: number; taskIds: readonly string[] };

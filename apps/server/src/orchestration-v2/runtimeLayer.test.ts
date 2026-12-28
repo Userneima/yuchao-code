@@ -3611,6 +3611,7 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         const childId = ThreadId.make("runtime-independent-child");
         const grandchildId = ThreadId.make("runtime-independent-grandchild");
         const otherId = ThreadId.make("runtime-independent-other");
+        const importedId = ThreadId.make("runtime-independent-imported");
         yield* orchestrator.dispatch({
           type: "thread.create",
           commandId: CommandId.make("runtime-independent-create"),
@@ -3627,6 +3628,9 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
         });
         const parent = (yield* orchestrator.getThreadProjection(parentId)).thread;
         const forkId = ThreadId.make("runtime-independent-fork");
+        const sideId = ThreadId.make("runtime-independent-side");
+        const workflowId = ThreadId.make("runtime-independent-workflow");
+        const remoteId = ThreadId.make("runtime-independent-remote");
         const subagentOf = (id: ThreadId, parentThreadId: ThreadId, archived: boolean) => ({
           id: EventId.make(`runtime-independent-${id}-created`),
           type: "thread.created" as const,
@@ -3637,17 +3641,48 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
             id,
             creationSource: id === otherId ? ("provider" as const) : ("mcp" as const),
             archivedAt: archived ? now : null,
+            ...(id === remoteId
+              ? {
+                  delegatedFrom: {
+                    threadId: parentId,
+                    title: "remote",
+                    environmentId: EnvironmentId.make("remote"),
+                  },
+                }
+              : {}),
             lineage: {
+              ...(id === sideId ? { sideChat: true as const } : {}),
+              ...(id === workflowId ? { workflowStep: true as const } : {}),
               parentThreadId,
               rootThreadId: parentId,
-              relationshipToParent: id === forkId ? ("fork" as const) : ("subagent" as const),
+              relationshipToParent:
+                id === forkId || id === sideId ? ("fork" as const) : ("subagent" as const),
             },
           },
         });
         yield* eventSink.write({
           events: [
+            {
+              id: EventId.make("runtime-independent-imported-created"),
+              type: "thread.created",
+              threadId: importedId,
+              occurredAt: now,
+              payload: {
+                ...parent,
+                id: importedId,
+                creationSource: "provider",
+                lineage: {
+                  rootThreadId: importedId,
+                  parentThreadId: null,
+                  relationshipToParent: null,
+                },
+              },
+            },
             subagentOf(childId, parentId, false),
             subagentOf(forkId, childId, false),
+            subagentOf(sideId, childId, false),
+            subagentOf(workflowId, parentId, false),
+            subagentOf(remoteId, parentId, false),
             subagentOf(grandchildId, childId, true),
             subagentOf(otherId, parentId, false),
           ],
@@ -3658,11 +3693,38 @@ it.layer(layerTest)("OrchestrationV2LayerLive lifecycle", (it) => {
             commandId: CommandId.make("detach-" + id),
             threadId: id,
           });
-        assert.isTrue(Exit.isFailure(yield* detach(otherId).pipe(Effect.exit)));
+        assert.propertyVal(
+          yield* detach(importedId).pipe(Effect.flip),
+          "cause",
+          "This thread is already independent.",
+        );
+        assert.propertyVal(
+          yield* detach(otherId).pipe(Effect.flip),
+          "cause",
+          "Provider-native subagents cannot be made independent.",
+        );
+        assert.isTrue(Exit.isFailure(yield* detach(remoteId).pipe(Effect.exit)));
+        assert.isTrue(Exit.isFailure(yield* detach(workflowId).pipe(Effect.exit)));
         assert.isTrue(Exit.isFailure(yield* detach(grandchildId).pipe(Effect.exit)));
         assert.isTrue(Exit.isFailure(yield* detach(parentId).pipe(Effect.exit)));
         yield* detach(childId);
         yield* detach(childId);
+        yield* orchestrator.dispatch({
+          type: "thread.archive",
+          commandId: CommandId.make("independent-archive-parent"),
+          threadId: parentId,
+        });
+        yield* orchestrator.archiveIdleSubagent({
+          parentId,
+          threadId: childId,
+          commandId: CommandId.make("stale-child-archive"),
+          terminalBusy: Effect.succeed(false),
+        });
+        assert.isNull((yield* orchestrator.getThreadProjection(childId)).thread.archivedAt);
+        const side = (yield* orchestrator.getThreadProjection(sideId)).thread;
+        assert.equal(side.lineage.rootThreadId, childId);
+        assert.equal(side.lineage.parentThreadId, childId);
+        assert.isTrue(side.lineage.sideChat);
         yield* orchestrator.dispatch({
           type: "thread.delete",
           commandId: CommandId.make("independent-delete-parent"),

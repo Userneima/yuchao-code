@@ -217,6 +217,7 @@ function layerSessions(
   return Layer.succeed(
     ProviderSessionManager.ProviderSessionManagerV2,
     ProviderSessionManager.ProviderSessionManagerV2.of({
+      clearSubagent: () => Effect.void,
       shutdown: Effect.void,
       checkCompatible: () => Effect.void,
       open: () => Effect.die("unused open"),

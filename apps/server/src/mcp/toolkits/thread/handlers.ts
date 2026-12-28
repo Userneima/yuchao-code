@@ -438,6 +438,9 @@ export const layer = McpToolAccess.toLayer(ThreadToolkit, {
         case "unsettle":
           command = { ...common, type: `thread.${input.action}`, reason: "user" };
           break;
+        case "make_independent":
+          command = { ...common, type: "thread.make-independent" };
+          break;
         case "mark_unread":
           command = { ...common, type: "thread.mark-unread" };
           break;

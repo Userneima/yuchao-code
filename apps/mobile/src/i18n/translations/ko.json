@@ -12526,6 +12526,7 @@
   "7fa8a4d836b4d075": "이 머신에는 연결된 머신이 없습니다. 데스크톱 또는 웹의 설정에서 연결하세요.",
   "195408eb265c7db4": "파일 닫기",
   "736dedcdcf6ca5f5": ["Pinned passages (", ["count"], ")"],
+  "017855e712203b70": "Make independent",
   "895fa5806e9d7771": ["오디오 · ", ["size"]],
   "b25c8e5689b78802": "오디오",
   "86fd51626c947328": "오디오 일시 중지",
@@ -12862,9 +12863,8 @@
       }
     ]
   ],
-  "017855e712203b70": "Make independent",
   "1cc49a6de2f18d89": ["Make “", ["title"], "” an independent thread?"],
-  "b8462e9d8703e4fd": "It will appear in its project with its history intact. The link to the parent cannot be restored.",
+  "ea2046075bbd88d4": "기록은 유지되고 진행 중인 작업은 계속됩니다. 이 스레드는 더 이상 상위 스레드에 보고하지 않습니다. 이 작업은 되돌릴 수 없습니다.",
   "8a128c0014b1bd80": [
     "Scheduled tasks paused: ",
     ["tasks"],

@@ -1742,6 +1742,7 @@ const layerToolExposure = Layer.effect(
 );
 
 const SUBAGENT_LISTED_TOOLS: ReadonlySet<string> = new Set([
+  "t3_thread_organize",
   "t3_submit_output",
   "t3_thread_read",
   "t3_worktree_status",

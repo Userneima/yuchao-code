@@ -7,7 +7,6 @@ import * as Dialog from "../../components/ui/Dialog";
 import { useEnvironmentServerConfig } from "../../state/entities";
 import { threadEnvironment } from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { threadCanArchive } from "../home/threadArchive";
 
 export function useMakeThreadIndependent(environmentId: EnvironmentId) {
   const gt = useGT();
@@ -33,20 +32,19 @@ export function useMakeThreadIndependent(environmentId: EnvironmentId) {
             id: "make-independent",
             title: gt`Make independent`,
             image: "arrow.up.forward.square",
-            attributes: { disabled: !threadCanArchive(thread.runtime) },
           },
         ]
       : [];
   const convert = (thread: EnvironmentThreadShell) => {
-    if (!supported(thread) || !threadCanArchive(thread.runtime)) return;
+    if (!supported(thread)) return;
     Dialog.confirm({
       title: gt`Make “${{ title: thread.title }}” an independent thread?`,
-      message: gt`It will appear in its project with its history intact. The link to the parent cannot be restored.`,
+      message: gt`History is kept and work in progress continues. This thread will stop reporting to its parent. This cannot be undone.`,
       confirmText: gt`Make independent`,
       onConfirm: () => {
         void submit({ environmentId, input: { threadId: thread.id } });
       },
     });
   };
-  return { actions, convert };
+  return { actions, convert, supported };
 }

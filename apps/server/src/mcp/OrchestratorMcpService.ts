@@ -114,6 +114,7 @@ import {
   delegatedTaskRuns,
   runOutcome,
 } from "../orchestration-v2/RestartBackgroundNote.ts";
+import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { placeholderThreadTitle } from "../orchestration-v2/placeholderThreadTitle.ts";
 import { firstLineTitle } from "./firstLineTitle.ts";
@@ -2030,7 +2031,7 @@ const make = Effect.gen(function* () {
       return yield* taskNotFound(scope, taskId);
     }
     if (task.childThreadId === null) {
-      return yield* readRemoteTask(scope, task, waitTimedOut, acknowledgeTerminal);
+      return yield* readTaskSnapshot(scope, task, waitTimedOut, acknowledgeTerminal);
     }
     const childControls = yield* threadManagement
       .getThreadRecords(
@@ -2049,6 +2050,20 @@ const make = Effect.gen(function* () {
         { messageRoles: ["user"], omitSettledLeafNodes: true, omitSettledSubagents: true },
       )
       .pipe(Effect.mapError(threadManagementFailure));
+    if (childControls.thread.lineage.parentThreadId !== scope.thread.threadId) {
+      // Detachment can commit between the task and child reads.
+      const snapshot = (yield* loadTasks(scope.thread.threadId, [taskId])).find(
+        (row) => row.id === taskId,
+      );
+      if (!snapshot) return yield* taskNotFound(scope, taskId);
+      return yield* readTaskSnapshot(
+        scope,
+        snapshot,
+        waitTimedOut,
+        false,
+        childControls.thread.title,
+      );
+    }
     const childRun = delegatedTaskRun(childControls, task);
     const progress = delegatedTaskProgress(childControls, {
       unsettled: task.result === null && task.cancelledRunId === undefined,
@@ -2311,21 +2326,21 @@ const make = Effect.gen(function* () {
     return yield* restore(readTask(scope, taskId, Option.isNone(waited), true));
   });
 
-  /**
-   * A task that runs in a linked environment, answered from its row here:
-   * the follower records its result once its thread there ends.
-   */
-  const readRemoteTask = Effect.fn("OrchestratorMcpService.readRemoteTask")(function* (
+  // Remote and detached threads report only what the parent has recorded.
+  const readTaskSnapshot = Effect.fn("OrchestratorMcpService.readTaskSnapshot")(function* (
     scope: McpThreadInvocationScope,
     task: OrchestrationV2Subagent,
     waitTimedOut: boolean,
     acknowledgeTerminal: boolean,
+    childTitle?: string,
   ): Effect.fn.Return<OrchestratorMcpDelegateTaskResult, OrchestratorMcpFailure> {
     const status: OrchestratorMcpDelegateTaskResult["status"] =
       task.result === null
-        ? (yield* remoteDelegation.runStatus(scope, task)) === "starting"
-          ? "starting"
-          : "running"
+        ? task.childThreadId !== null
+          ? "cancelled"
+          : (yield* remoteDelegation.runStatus(scope, task)) === "starting"
+            ? "starting"
+            : "running"
         : task.status === "completed" ||
             task.status === "failed" ||
             task.status === "cancelled" ||
@@ -2368,13 +2383,20 @@ const make = Effect.gen(function* () {
     }
     return {
       taskId: task.id,
-      childThreadId: null,
-      ...(task.remoteChild === undefined
-        ? {}
-        : {
-            remoteChild: task.remoteChild,
-            link: formatThreadLink(task.remoteChild, task.remoteChild.title),
-          }),
+      childThreadId: task.childThreadId,
+      ...(task.childThreadId !== null
+        ? {
+            link: formatThreadLink(
+              { environmentId: scope.environmentId, threadId: task.childThreadId },
+              childTitle,
+            ),
+          }
+        : task.remoteChild === undefined
+          ? {}
+          : {
+              remoteChild: task.remoteChild,
+              link: formatThreadLink(task.remoteChild, task.remoteChild.title),
+            }),
       childRunId: null,
       childNodeId: task.id,
       status,
@@ -2391,7 +2413,6 @@ const make = Effect.gen(function* () {
         : null,
       latestTerminalSummary: terminal ? task.result : null,
       latestTerminalResultContextTransferId: null,
-      // Its questions and approvals are answered in the environment it runs in.
       hasPendingQuestion: false,
       pendingApproval: null,
       waitTimedOut,
@@ -3348,7 +3369,6 @@ const make = Effect.gen(function* () {
           yield* assertStoppable(childThreadId);
         }
       });
-      yield* assertStoppable(childThreadId);
       const parentTask = (yield* loadTasks(scope.thread.threadId, [input.taskId])).find(
         (task) => task.id === input.taskId && task.origin === "app_owned",
       );
@@ -3375,6 +3395,19 @@ const make = Effect.gen(function* () {
                   ),
                 ),
               );
+      const target = yield* loadThreadRecords(childThreadId, []);
+      if (target.thread.lineage.parentThreadId !== scope.thread.threadId) {
+        if (
+          parentTask?.completionDelivery?.state === "pending" ||
+          parentTask?.completionDelivery?.state === "claimed"
+        )
+          yield* disposeCompletionDelivery;
+        return {
+          taskId: input.taskId,
+          status: isTerminalTaskStatus(current.status) ? current.status : "cancelled",
+        };
+      }
+      yield* assertStoppable(childThreadId);
       const stopChild = Effect.gen(function* () {
         const commandId = stableCommandId({ scope, requestKey: key, operation: "cancel-task" });
         const reason = agentStopReason(input.reason);
@@ -3409,6 +3442,7 @@ const make = Effect.gen(function* () {
         const stopped = yield* threadManagement
           .getThreadRecords(childThreadId, ["runs", "messages"], { messageRoles: ["user"] })
           .pipe(Effect.mapError(threadManagementFailure));
+        if (stopped.thread.lineage.parentThreadId !== scope.thread.threadId) return;
         const parentMessageIds = new Set(
           stopped.messages
             .filter((message) => message.senderThreadId === scope.thread.threadId)
@@ -3442,6 +3476,7 @@ const make = Effect.gen(function* () {
       // caught again under that thread's lock, which leaves it running.
       const refused = yield* Ref.make<DispatchModeRefusal | undefined>(undefined);
       const stopWithinLimit = stopChild.pipe(
+        Effect.provideService(ThreadCommandExecutor.DelegatedStopAncestor, scope.thread.threadId),
         Effect.provideService(DispatchModeLimit, {
           runtimeMode: parentProjection.thread.runtimeMode,
           interactionMode: parentProjection.thread.interactionMode,

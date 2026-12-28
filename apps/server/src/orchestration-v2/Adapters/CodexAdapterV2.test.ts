@@ -667,6 +667,7 @@ function makeCodexReplayTurn(input: {
 }
 
 function codexReplayPreamble(input: {
+  readonly subagent?: boolean;
   readonly nativeThreadId: string;
   readonly nativeTurnId: string;
   readonly prompt: string;
@@ -717,7 +718,10 @@ function codexReplayPreamble(input: {
       frame: {
         id: 2,
         method: "thread/start",
-        params: { config: CodexAdapterV2.CODEX_THREAD_CONFIG },
+        params: {
+          config: CodexAdapterV2.CODEX_THREAD_CONFIG,
+          ...(input.subagent ? { threadSource: "subagent" } : {}),
+        },
       },
     },
     {
@@ -1500,7 +1504,10 @@ describe("CodexAdapterV2 post-settle continuation", () => {
   });
 
   const makeCodexReplayHarness = (
-    transcript: CodexReplay.CodexAppServerReplayTranscript,
+    transcript: CodexReplay.CodexAppServerReplayTranscript & {
+      readonly appThreadId?: ThreadId;
+      readonly explicitConfigReads?: boolean;
+    },
     onEvent: (event: ProviderAdapter.ProviderAdapterV2Event) => Effect.Effect<unknown> = () =>
       Effect.void,
     onRequest: (method: string, params: unknown) => Effect.Effect<void> = () => Effect.void,
@@ -1522,7 +1529,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         [];
       const commandStopWatchers: Array<PortScanner.AgentCommandStopWatcher> = [];
       const driver = yield* CodexReplay.makeReplayDriver(
-        withConfigReads(transcript),
+        transcript.explicitConfigReads ? transcript : withConfigReads(transcript),
         beforeEmitInbound === undefined ? {} : { beforeEmitInbound },
       );
       const clientFactory: CodexAdapterV2.CodexAppServerClientFactoryShape = {
@@ -1589,7 +1596,7 @@ describe("CodexAdapterV2 post-settle continuation", () => {
             commandStopWatchers.push(watcher);
           }),
       });
-      const threadId = ThreadId.make(`thread-${transcript.scenario}`);
+      const threadId = transcript.appThreadId ?? ThreadId.make(`thread-${transcript.scenario}`);
       const runtime = yield* adapter.openSession({
         threadId,
         providerSessionId: ProviderSessionId.make(`provider-session-${transcript.scenario}`),
@@ -2720,12 +2727,135 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       ),
   );
 
-  it.effect("adds the session MCP server and gives stdio servers the thread id", () =>
+  it.effect("refreshes Codex tools when detached between thread creation and the first turn", () =>
+    Effect.gen(function* () {
+      const scenario = "detach-before-first-turn";
+      const nativeThreadId = "native-detached";
+      const threadId = ThreadId.make(`thread-${scenario}`);
+      const sessions = yield* McpProviderSessions.McpProviderSessions;
+      const session = {
+        environmentId: EnvironmentId.make("environment-codex-mcp"),
+        threadId,
+        providerSessionId: `provider-session-${scenario}`,
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        endpoint: "http://127.0.0.1:43123/mcp",
+        authorizationHeader: "Bearer test-token",
+        browserToolsAvailable: true,
+      };
+      yield* sessions.set({ ...session, subagent: true });
+      const preamble = withConfigReadBeforeTurnStart(
+        codexReplayPreamble({
+          nativeThreadId,
+          nativeTurnId: "first-turn",
+          prompt: "Hello",
+          subagent: true,
+        }),
+      );
+      const params = yield* CodexAdapterV2.buildCodexTurnStartParams({
+        nativeThreadId,
+        codexInput: [{ type: "text", text: "Hello" }],
+        runtimePolicy: CODEX_TEST_RUNTIME_POLICY,
+        modelSelection: CODEX_TEST_MODEL_SELECTION,
+        hasT3Mcp: true,
+        subagent: false,
+      });
+      const methods: string[] = [];
+      const harness = yield* makeCodexReplayHarness(
+        {
+          // Refresh uses the turn's config/read, after naming the thread and before turn/start.
+          explicitConfigReads: true,
+          ...makeCodexReplayTranscript({
+            scenario,
+            entries: [
+              ...preamble.slice(0, -3),
+              {
+                type: "expect_outbound",
+                label: "unsubscribe delegated thread",
+                frame: {
+                  id: 6,
+                  method: "thread/unsubscribe",
+                  params: { threadId: nativeThreadId },
+                },
+              },
+              {
+                type: "emit_inbound",
+                label: "unsubscribed",
+                frame: { id: 6, result: { status: "unsubscribed" } },
+              },
+              {
+                type: "emit_inbound",
+                label: "closed",
+                frame: { method: "thread/closed", params: { threadId: nativeThreadId } },
+              },
+              {
+                type: "expect_outbound",
+                label: "resume independent thread",
+                frame: {
+                  id: 7,
+                  method: "thread/resume",
+                  params: {
+                    threadId: nativeThreadId,
+                    excludeTurns: true,
+                    config: CodexAdapterV2.CODEX_THREAD_CONFIG,
+                  },
+                },
+              },
+              {
+                type: "emit_inbound",
+                label: "resumed",
+                frame: {
+                  id: 7,
+                  result: { thread: { id: nativeThreadId, updatedAt: 1782622450, turns: [] } },
+                },
+              },
+              {
+                type: "expect_outbound",
+                label: "first turn with top-level instructions",
+                frame: { id: 8, method: "turn/start", params },
+              },
+              withReplayRequestId(preamble.at(-2)!, 8),
+              preamble.at(-1)!,
+            ],
+          }),
+        },
+        undefined,
+        (method) =>
+          Effect.sync(() => {
+            methods.push(method);
+          }),
+      );
+      yield* sessions.set({ ...session, subagent: false });
+      yield* harness.runtime.startTurn(
+        makeCodexTestTurnInput({
+          threadId,
+          providerThread: harness.providerThread,
+          now: yield* DateTime.now,
+          attemptId: RunAttemptId.make("attempt-detach-first"),
+          text: "Hello",
+        }),
+      );
+      assert.deepEqual(methods.slice(-3), ["thread/unsubscribe", "thread/resume", "turn/start"]);
+    }).pipe(
+      Effect.scoped,
+      Effect.provide(
+        Layer.mergeAll(
+          IdAllocator.layer,
+          McpProviderSessions.layer,
+          NodeServices.layer,
+          NodeCrypto.layer,
+        ),
+      ),
+    ),
+  );
+
+  it.effect.each([true, false])("adds the session MCP server (subagent: %s)", (subagent) =>
     Effect.gen(function* () {
       const scenario = "launch-mcp-servers";
+      const threadId = ThreadId.make(`thread:delegated-task:${scenario}`);
       yield* (yield* McpProviderSessions.McpProviderSessions).set({
         environmentId: EnvironmentId.make("environment-codex-mcp"),
-        threadId: ThreadId.make(`thread-${scenario}`),
+        threadId,
+        subagent,
         providerSessionId: `provider-session-${scenario}`,
         providerInstanceId: ProviderInstanceId.make("codex"),
         endpoint: "http://127.0.0.1:43123/mcp",
@@ -2735,39 +2865,43 @@ describe("CodexAdapterV2 post-settle continuation", () => {
       const requests: Array<unknown> = [];
       const preamble = codexReplayPreamble({
         nativeThreadId: "launch-mcp-thread",
+        subagent,
         nativeTurnId: "unused",
         prompt: "unused",
       });
       yield* makeCodexReplayHarness(
-        makeCodexReplayTranscript({
-          scenario,
-          entries: [
-            ...preamble.slice(0, 3),
-            {
-              type: "expect_outbound",
-              label: "config/read",
-              frame: { id: 2, method: "config/read", params: { includeLayers: false } },
-            },
-            {
-              type: "emit_inbound",
-              label: "config/read",
-              frame: {
-                id: 2,
-                result: {
-                  config: {
-                    mcp_servers: {
-                      envprobe: { command: "python3", env: { FOO: "bar" } },
-                      remote: { url: "https://example.com/mcp" },
-                      "dotted.name": { command: "node" },
+        {
+          appThreadId: threadId,
+          ...makeCodexReplayTranscript({
+            scenario,
+            entries: [
+              ...preamble.slice(0, 3),
+              {
+                type: "expect_outbound",
+                label: "config/read",
+                frame: { id: 2, method: "config/read", params: { includeLayers: false } },
+              },
+              {
+                type: "emit_inbound",
+                label: "config/read",
+                frame: {
+                  id: 2,
+                  result: {
+                    config: {
+                      mcp_servers: {
+                        envprobe: { command: "python3", env: { FOO: "bar" } },
+                        remote: { url: "https://example.com/mcp" },
+                        "dotted.name": { command: "node" },
+                      },
                     },
+                    origins: {},
                   },
-                  origins: {},
                 },
               },
-            },
-            ...preamble.slice(3, 5).map((entry) => withReplayRequestId(entry, 3)),
-          ],
-        }),
+              ...preamble.slice(3, 5).map((entry) => withReplayRequestId(entry, 3)),
+            ],
+          }),
+        },
         () => Effect.void,
         (method, params) =>
           Effect.sync(() => {
@@ -2778,13 +2912,13 @@ describe("CodexAdapterV2 post-settle continuation", () => {
         {
           cwd: "/workspace",
           model: "gpt-5.4",
-          threadSource: "user",
+          threadSource: subagent ? "subagent" : "user",
           config: {
             "tools.update_plan.enabled": true,
             mcp_optional_startup_grace_ms: 10_000,
             "features.concurrent_reasoning_summaries": true,
-            "shell_environment_policy.set.T3CODE_THREAD_ID": `thread-${scenario}`,
-            "mcp_servers.envprobe.env.T3CODE_THREAD_ID": `thread-${scenario}`,
+            "shell_environment_policy.set.T3CODE_THREAD_ID": threadId,
+            "mcp_servers.envprobe.env.T3CODE_THREAD_ID": threadId,
             "mcp_servers.t3-code": {
               url: "http://127.0.0.1:43123/mcp",
               tool_timeout_sec: 3_900,

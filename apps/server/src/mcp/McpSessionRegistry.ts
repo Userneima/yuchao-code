@@ -32,6 +32,7 @@ export interface McpSessionRegistryShape {
   readonly resolve: (
     rawToken: string,
   ) => Effect.Effect<McpInvocationContext.McpThreadInvocationScope | undefined>;
+  readonly clearSubagent: (threadId: ThreadId) => Effect.Effect<void>;
   readonly touch: (threadId: ThreadId) => Effect.Effect<void>;
   readonly revokeProviderSession: (providerSessionId: string) => Effect.Effect<void>;
   readonly revokeThread: (threadId: ThreadId) => Effect.Effect<void>;
@@ -154,6 +155,7 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
         config: {
           environmentId,
           threadId: scope.thread.threadId,
+          subagent: request.subagent === true,
           providerSessionId,
           providerInstanceId: scope.thread.providerInstanceId,
           endpoint,
@@ -209,6 +211,20 @@ const makeWithOptions = Effect.fn("McpSessionRegistry.make")(function* (
     issue,
     resolve,
     touch,
+    clearSubagent: Effect.fn("McpSessionRegistry.clearSubagent")(function* (threadId) {
+      yield* SynchronizedRef.update(state, ({ records }) => {
+        const next = new Map(records);
+        for (const [key, record] of records) {
+          const { scope } = record;
+          if (scope.thread.threadId !== threadId || !scope.thread.subagent) continue;
+          next.set(key, {
+            ...record,
+            scope: { ...scope, thread: { ...scope.thread, subagent: false } },
+          });
+        }
+        return { records: next };
+      });
+    }),
     revokeProviderSession: Effect.fn("McpSessionRegistry.revokeProviderSession")(
       function* (providerSessionId) {
         yield* revokeWhere((record) => record.scope.thread.providerSessionId === providerSessionId);

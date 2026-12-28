@@ -46,6 +46,7 @@ import * as ProjectionStore from "./ProjectionStore.ts";
 import * as ProviderAdapterRegistry from "./ProviderAdapterRegistry.ts";
 import * as ProviderSessionManager from "./ProviderSessionManager.ts";
 import { pendingStoppedDelegatedTasks } from "./RestartBackgroundNote.ts";
+import * as ThreadCommandExecutor from "./ThreadCommandExecutor.ts";
 import * as ThreadManagementService from "./ThreadManagementService.ts";
 import * as ProviderReplayHarness from "./testkit/ProviderReplayHarness.ts";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
@@ -620,6 +621,53 @@ it.effect.each(["run.interrupt", "thread.stop"] as const)(
 );
 
 it.effect(
+  "a running child keeps receiving grandchild results after detachment and parent Stop",
+  () =>
+    Effect.gen(function* () {
+      const orchestrator = yield* Orchestrator.OrchestratorV2;
+      const projections = yield* ProjectionStore.ProjectionStoreV2;
+      const parent = ThreadId.make("thread:stop-former-parent");
+      yield* createWatchingThread(parent, 31);
+      yield* send(parent, "parent", "start_immediately");
+      const child = yield* delegate(parent, "leave parent");
+      const grandchild = yield* delegate(child, "report to new root");
+      yield* send(child, "continue work", "queue_after_active");
+      const before = yield* threadState(child);
+      yield* orchestrator.dispatch({
+        type: "thread.make-independent",
+        commandId: CommandId.make("detach-with-grandchild"),
+        threadId: child,
+      });
+      yield* orchestrator.dispatch({
+        type: "thread.stop",
+        commandId: CommandId.make("stop-former-parent"),
+        threadId: parent,
+      });
+      assert.deepEqual(yield* threadState(child), before);
+      const nested = yield* orchestrator.getThreadProjection(grandchild);
+      assert.equal(nested.thread.lineage.rootThreadId, child);
+      const run = nested.runs[0]!;
+      const now = yield* DateTime.now;
+      yield* projections.apply({
+        id: EventId.make("event:grandchild-completed"),
+        type: "run.updated",
+        threadId: grandchild,
+        runId: run.id,
+        occurredAt: now,
+        payload: { ...run, status: "completed", startedAt: now, completedAt: now },
+      });
+      yield* orchestrator.recoverDelegatedTask(grandchild, { sourceRunId: run.id });
+      const root = yield* orchestrator.getThreadProjection(child);
+      assert.equal(root.subagents[0]?.status, "completed");
+      assert.isNotNull(root.subagents[0]?.result);
+      assert.equal(
+        (yield* orchestrator.getThreadProjection(parent)).subagents[0]?.status,
+        "cancelled",
+      );
+    }).pipe(Effect.provide(layerTest)),
+);
+
+it.effect(
   "stopDelegatedTasks skips idle completed children while still stopping active follow-ups and grandchildren",
   () =>
     Effect.gen(function* () {
@@ -643,7 +691,26 @@ it.effect(
           commandId: CommandId.make(commandId),
           threadId: independentId,
         });
-      assert.isTrue(Exit.isFailure(yield* Effect.exit(convert("detach-running"))));
+      const active = yield* threadState(independentId);
+      const nestedId = yield* delegate(independentId, "independent grandchild");
+      yield* send(nestedId, "next nested task", "queue_after_active");
+      const nestedState = yield* threadState(nestedId);
+      const queued = (yield* orchestrator.getThreadProjection(nestedId)).runs.find(
+        (run) => run.status === "queued",
+      )!;
+      yield* convert("detach-running");
+      assert.deepEqual(yield* threadState(independentId), active);
+      const detached = yield* orchestrator.getThreadProjection(parentThreadId);
+      const task = detached.subagents.find((task) => task.childThreadId === independentId)!;
+      assert.equal(task.status, "cancelled");
+      assert.equal(task.result, "Detached into an independent thread.");
+      assert.deepEqual(task.completionDelivery, { state: "disposed", observedByRunId: null });
+      assert.equal(detached.nodes.find((node) => node.id === task.id)?.status, "cancelled");
+      const item = detached.turnItems.find(
+        (item) => item.type === "subagent" && item.subagentId === task.id,
+      );
+      assert.equal(item?.status, "cancelled");
+      assert.equal(item?.type === "subagent" && item.result, task.result);
 
       const now = yield* DateTime.now;
       const completeThreadRun = (threadId: ThreadId, eventPrefix: string) =>
@@ -660,13 +727,20 @@ it.effect(
         });
 
       yield* completeThreadRun(independentId, "stop-skip-idle:independent");
-      assert.isTrue(Exit.isFailure(yield* Effect.exit(convert("detach-before-delivery"))));
+      yield* orchestrator.recoverDelegatedTask(independentId);
+      const original = yield* orchestrator.getThreadProjection(parentThreadId);
+      assert.equal(original.subagents.find((row) => row.id === task.id)?.status, "cancelled");
+      assert.isFalse(
+        original.messages.some((message) => message.delegatedCompletion?.taskIds.includes(task.id)),
+      );
+      assert.isTrue(Exit.isFailure(yield* Effect.exit(convert("already-independent"))));
       yield* completeThreadRun(idleChildId, "stop-skip-idle:leaf");
       yield* completeThreadRun(intermediateChildId, "stop-skip-idle:intermediate");
       yield* completeThreadRun(followupChildId, "stop-skip-idle:followup");
 
       const parentSubagents = (yield* orchestrator.getThreadProjection(parentThreadId)).subagents;
       for (const task of parentSubagents) {
+        if (task.childThreadId === independentId) continue;
         yield* projections.apply({
           id: EventId.make(`event:stop-skip-idle:task:${task.id}`),
           type: "subagent.updated",
@@ -720,7 +794,6 @@ it.effect(
       });
 
       // Start a new follow-up turn directly on the third child after its original task completed.
-      yield* convert("detach-completed");
       assert.isFalse(
         (yield* orchestrator.listAppOwnedChildThreadIds(parentThreadId)).includes(independentId),
       );
@@ -746,6 +819,23 @@ it.effect(
       assert.deepEqual((yield* threadState(activeGrandchildId)).runs, ["interrupted"]);
       assert.deepEqual((yield* threadState(followupChildId)).runs, ["completed", "interrupted"]);
       assert.deepEqual(yield* threadState(independentId), beforeStop);
+      // A Stop already dispatched by the old ancestor can reach the subtree after conversion.
+      yield* orchestrator
+        .dispatch({
+          type: "thread.stop",
+          commandId: CommandId.make("stale-stop-after-detach"),
+          threadId: nestedId,
+        })
+        .pipe(Effect.provideService(ThreadCommandExecutor.DelegatedStopAncestor, parentThreadId));
+      yield* orchestrator
+        .dispatch({
+          type: "queued-run.cancel",
+          commandId: CommandId.make("stale-cancel-after-detach"),
+          threadId: nestedId,
+          runId: queued.id,
+        })
+        .pipe(Effect.provideService(ThreadCommandExecutor.DelegatedStopAncestor, parentThreadId));
+      assert.deepEqual(yield* threadState(nestedId), nestedState);
     }).pipe(Effect.provide(layerTest)),
 );
 

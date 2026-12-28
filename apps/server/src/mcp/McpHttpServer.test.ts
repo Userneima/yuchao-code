@@ -2290,6 +2290,7 @@ it.effect(
           tool("schedule_task", "Schedules a task."),
           tool("preview_open", "Opens a browser preview."),
           tool("t3_submit_output", "Submits structured output."),
+          tool("t3_thread_organize", "Organizes a thread."),
           tool("t3_thread_read", "Reads a thread."),
           tool("pull_request_read", "Reads a pull request.").annotate(
             McpSchema.EnabledWhen,
@@ -2307,6 +2308,7 @@ it.effect(
                 schedule_task: reads,
                 preview_open: reads,
                 t3_submit_output: reads,
+                t3_thread_organize: reads,
                 t3_thread_read: reads,
                 pull_request_read: reads,
                 device_open: reads,
@@ -2365,21 +2367,25 @@ it.effect(
           "pull_request_read",
           "schedule_task",
           "t3_submit_output",
+          "t3_thread_organize",
           "t3_thread_read",
         ]);
         expect(yield* listed("subagentToken", true)).toEqual([
           "pull_request_read",
           "t3_submit_output",
+          "t3_thread_organize",
           "t3_thread_read",
         ]);
         expect(yield* listed("subagentDeviceToken")).toEqual([
           "device_open",
           "pull_request_read",
           "t3_submit_output",
+          "t3_thread_organize",
           "t3_thread_read",
         ]);
         expect(yield* listed("subagentNoForgeToken")).toEqual([
           "t3_submit_output",
+          "t3_thread_organize",
           "t3_thread_read",
         ]);
       }),

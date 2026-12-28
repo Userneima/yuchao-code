@@ -1882,9 +1882,9 @@ export const layerQueryRunner: Layer.Layer<
         endsOnFailedRequest = claudeHistoryEndsOnFailedRequest(history);
         resumeSessionAt = claudeResumeSessionAt(history) ?? resumeSessionAt;
       }
-      const isSubagent =
-        IdAllocator.isDelegatedTaskThread(input.threadId) || input.subagent === true;
-      const baseEnvironment = sdkOptions.env ?? hostEnvironment;
+      const isSubagent = input.subagent === true;
+      const { T3CODE_IS_SUBAGENT: _inheritedRole, ...baseEnvironment } =
+        sdkOptions.env ?? hostEnvironment;
       const queryOptions = {
         ...sdkOptions,
         ...(resumeSessionAt === undefined ? {} : { resumeSessionAt }),
@@ -1898,9 +1898,7 @@ export const layerQueryRunner: Layer.Layer<
               }
             : {}),
           [PortScanner.AGENT_THREAD_ENV]: input.threadId,
-          ...(isSubagent && baseEnvironment.T3CODE_IS_SUBAGENT === undefined
-            ? { T3CODE_IS_SUBAGENT: "1" }
-            : {}),
+          ...(isSubagent ? { T3CODE_IS_SUBAGENT: "1" } : {}),
           // Claude keys task lists by session, so /clear would start an empty one.
           CLAUDE_CODE_TASK_LIST_ID: claudeTaskListId(
             sdkOptions.env ?? hostEnvironment,
@@ -4352,6 +4350,7 @@ function claudeRuntimeQueryPolicyKey(policy: ClaudeRuntimeQueryPolicy): string {
 export function claudeEffectiveQueryPolicyKey(
   queryPolicy: ClaudeRuntimeQueryPolicy,
   mcpOverrides: {
+    readonly subagent?: boolean;
     readonly allowedTools?: ReadonlyArray<string>;
     readonly mcpServers?: ClaudeQueryOptions["mcpServers"];
     readonly sdkSettings?: ClaudeSdkSettings;
@@ -4371,6 +4370,7 @@ export function claudeEffectiveQueryPolicyKey(
         : { allowedTools: mcpOverrides.allowedTools }),
     }),
     mcpServers: mcpOverrides.mcpServers,
+    subagent: mcpOverrides.subagent === true,
     // Skill switches load at process start, so a change reopens the query.
     sdkSettings: mcpOverrides.sdkSettings,
   });
@@ -14782,15 +14782,19 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
               ? {}
               : { allowedTools: queryPolicy.allowedTools }),
           });
+          const launchPolicy = {
+            ...mcpOverrides,
+            subagent: isDelegatedAppThread(turnInput.appThread),
+          };
           const openedQueryPolicyKey = claudeEffectiveQueryPolicyKey(
             queryPolicy,
-            mcpOverrides,
+            launchPolicy,
             turnInput.runtimePolicy.workspace,
             turnInput.runtimePolicy.cwd,
           );
           const queryPolicyKeyWithoutWorkspace = claudeEffectiveQueryPolicyKey(
             queryPolicy,
-            mcpOverrides,
+            launchPolicy,
           );
           const resumeSessionAt = yield* getNativeConversationHeadId(turnInput.providerThread);
           const existing = yield* Ref.get(queryContext);
@@ -14818,13 +14822,19 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             }
             return existing;
           }
-          // A changed folder list alone must not end background work; a later process picks it up.
+          // Folder and role changes must not kill background work. Refresh the process once idle.
           const queryPolicyKey =
             existing !== null &&
             existing.nativeThreadId === nativeThreadId &&
             !existing.stopping &&
             existing.queryPolicyKey !== openedQueryPolicyKey &&
-            existing.queryPolicyKeyWithoutWorkspace === queryPolicyKeyWithoutWorkspace &&
+            (existing.queryPolicyKeyWithoutWorkspace === queryPolicyKeyWithoutWorkspace ||
+              (!launchPolicy.subagent &&
+                existing.queryPolicyKeyWithoutWorkspace ===
+                  claudeEffectiveQueryPolicyKey(queryPolicy, {
+                    ...mcpOverrides,
+                    subagent: true,
+                  }))) &&
             (yield* liveProcessRunsBackgroundWork(existing))
               ? existing.queryPolicyKey
               : openedQueryPolicyKey;

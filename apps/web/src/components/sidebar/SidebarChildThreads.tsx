@@ -241,7 +241,7 @@ export const SidebarChildThreadRow = memo(function SidebarChildThreadRow(props: 
         type="button"
         data-testid="sidebar-child-thread"
         data-sidebar-row={threadKey}
-        draggable={props.canDetach && canOperateThread && !swipePrimaryDisabled}
+        draggable={props.canDetach && canOperateThread}
         onDragStart={(event) => {
           event.dataTransfer.effectAllowed = "move";
           event.dataTransfer.setData("application/x-t3-independent-thread", threadKey);

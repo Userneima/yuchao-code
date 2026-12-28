@@ -29,6 +29,7 @@ import {
   type OrchestrationV2ThreadProjection,
   type ServerProvider,
 } from "@t3tools/contracts";
+import { formatThreadLink } from "@t3tools/shared/threadLinks";
 import { checkpointWorkspace } from "@t3tools/provider-testing/replayWorkspace";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
@@ -115,7 +116,7 @@ describe("OrchestratorMcpService", () => {
         ],
       } as unknown as OrchestrationV2ThreadProjection;
       const childProjection = {
-        thread: { id: childThreadId, title: "Child" },
+        thread: { id: childThreadId, title: "Child", lineage: { parentThreadId } },
         runs: [
           {
             id: childRunId,
@@ -294,7 +295,7 @@ describe("OrchestratorMcpService", () => {
         ],
       } as unknown as OrchestrationV2ThreadProjection;
       const childProjection = {
-        thread: { id: childThreadId, title: "Child" },
+        thread: { id: childThreadId, title: "Child", lineage: { parentThreadId } },
         runs: [
           {
             id: cutRunId,
@@ -461,7 +462,7 @@ describe("OrchestratorMcpService", () => {
       // The mock ignores run filters, so every report is loaded whichever runs are asked for.
       const childProjection = () =>
         ({
-          thread: { id: childThreadId, title: "Child task" },
+          thread: { id: childThreadId, title: "Child task", lineage: { parentThreadId } },
           runs,
           contextTransfers: [],
           messages: reports.map(([ordinal, text]) => ({
@@ -569,6 +570,7 @@ describe("OrchestratorMcpService", () => {
         ({
           thread: {
             id: childThreadId,
+            lineage: { parentThreadId },
             title: "Child task",
             forkedFrom: { type: "node", nodeId: taskId },
           },
@@ -704,7 +706,7 @@ describe("OrchestratorMcpService", () => {
           }) as unknown as OrchestrationV2ThreadProjection;
         // A finished run whose binding to the follow-up was lost.
         const childProjection = {
-          thread: { id: childThreadId, title: "Child" },
+          thread: { id: childThreadId, title: "Child", lineage: { parentThreadId } },
           runs:
             childState === "no runs"
               ? []
@@ -813,7 +815,7 @@ describe("OrchestratorMcpService", () => {
         ],
       } as unknown as OrchestrationV2ThreadProjection;
       const childProjection = {
-        thread: { id: childThreadId, title: "Child" },
+        thread: { id: childThreadId, title: "Child", lineage: { parentThreadId } },
         runs: [{ id: childRunId, status: "running" }],
         contextTransfers: [],
         messages: [],
@@ -907,7 +909,7 @@ describe("OrchestratorMcpService", () => {
         ],
       } as unknown as OrchestrationV2ThreadProjection;
       const childProjection = {
-        thread: { id: childThreadId, title: "Child" },
+        thread: { id: childThreadId, title: "Child", lineage: { parentThreadId } },
         runs: [{ id: childRunId, status: "running" }],
         contextTransfers: [],
         messages: [],
@@ -1028,7 +1030,7 @@ describe("OrchestratorMcpService", () => {
         [
           childThreadId,
           {
-            thread: { id: childThreadId, title: "Child" },
+            thread: { id: childThreadId, title: "Child", lineage: { parentThreadId } },
             runs: [{ id: RunId.make("run:mcp-cancel-grandchild-child"), status: "running" }],
             contextTransfers: [],
             messages: [],
@@ -1306,7 +1308,7 @@ describe("OrchestratorMcpService provider resolution", () => {
     }) as unknown as OrchestrationV2ThreadProjection;
 
   const childProjection = {
-    thread: { id: childThreadId, title: "Child" },
+    thread: { id: childThreadId, title: "Child", lineage: { parentThreadId } },
     runs: [],
     contextTransfers: [],
     messages: [],
@@ -1319,6 +1321,7 @@ describe("OrchestratorMcpService provider resolution", () => {
 
   it.effect.each([
     "parent completion",
+    "detachment",
     "nested child completion",
     "child run completion",
     "child question",
@@ -1331,7 +1334,8 @@ describe("OrchestratorMcpService provider resolution", () => {
       const nestedId = NodeId.make("node:mcp-wait-nested");
       const childRunId = RunId.make("run:mcp-wait-child");
       const childRootId = NodeId.make("node:mcp-wait-child-root");
-      const eventThreadId = wake === "parent completion" ? parentThreadId : childThreadId;
+      const eventThreadId =
+        wake === "parent completion" || wake === "detachment" ? parentThreadId : childThreadId;
       const eventType =
         wake === "child run completion"
           ? "run.updated"
@@ -1350,12 +1354,28 @@ describe("OrchestratorMcpService provider resolution", () => {
         driver: "codex",
         childThreadId,
         model: "gpt-5.4",
-        status: ready && terminal ? "completed" : "running",
-        result: ready && wake === "parent completion" ? "done" : null,
+        status:
+          ready && wake === "detachment"
+            ? "cancelled"
+            : ready && terminal
+              ? "completed"
+              : "running",
+        result:
+          ready && wake === "detachment"
+            ? "Detached into an independent thread."
+            : ready && wake === "parent completion"
+              ? "done"
+              : null,
+        ...(ready && wake === "detachment"
+          ? { completionDelivery: { state: "disposed", observedByRunId: null } }
+          : {}),
       });
       const child = () =>
         ({
           ...childProjection,
+          ...(ready && wake === "detachment"
+            ? { thread: { ...childProjection.thread, lineage: { parentThreadId: null } } }
+            : {}),
           runs: [
             {
               id: childRunId,
@@ -1463,12 +1483,28 @@ describe("OrchestratorMcpService provider resolution", () => {
           event: {
             type: eventType,
             threadId: eventThreadId,
-            payload: { id: wake === "parent completion" ? taskId : nestedId },
+            payload: { id: eventThreadId === parentThreadId ? taskId : nestedId },
           },
         } as unknown as OrchestrationV2StoredEvent);
         const result = yield* Fiber.join(waiting);
         assert.isFalse(result.waitTimedOut);
-        if (terminal) {
+        if (wake === "detachment") {
+          assert.equal(result.status, "cancelled");
+          assert.equal(result.summary, "Detached into an independent thread.");
+          const status = yield* service.taskStatus(scope, taskId);
+          const link = formatThreadLink(
+            { environmentId: scope.environmentId, threadId: childThreadId },
+            "Child",
+          );
+          assert.equal(result.link, link);
+          assert.equal(status.link, link);
+          assert.isNull(status.childRunId);
+          assert.isNull(status.latestTerminalRunId);
+          assert.isFalse(status.hasPendingChildRuns);
+          assert.isFalse(status.hasPendingQuestion);
+          assert.isNull(status.pendingApproval);
+          assert.equal((yield* service.cancelTask(scope, { taskId })).status, "cancelled");
+        } else if (terminal) {
           assert.equal(result.status, "completed");
           if (wake === "parent completion") assert.equal(result.summary, "done");
         } else {

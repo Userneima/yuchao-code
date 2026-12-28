@@ -14371,6 +14371,7 @@
   "7fa8a4d836b4d075": "Ten komputer nie ma powiązanych komputerów. Powiąż jeden w Ustawieniach w aplikacji na komputer lub w przeglądarce.",
   "195408eb265c7db4": "Zamknij pliki",
   "736dedcdcf6ca5f5": ["Pinned passages (", ["count"], ")"],
+  "017855e712203b70": "Make independent",
   "895fa5806e9d7771": ["Audio · ", ["size"]],
   "b25c8e5689b78802": "Audio",
   "86fd51626c947328": "Wstrzymaj audio",
@@ -14749,9 +14750,8 @@
       }
     ]
   ],
-  "017855e712203b70": "Make independent",
   "1cc49a6de2f18d89": ["Make “", ["title"], "” an independent thread?"],
-  "b8462e9d8703e4fd": "It will appear in its project with its history intact. The link to the parent cannot be restored.",
+  "ea2046075bbd88d4": "Historia zostanie zachowana, a rozpoczęte zadania będą kontynuowane. Ten wątek przestanie przekazywać informacje do wątku nadrzędnego. Tej operacji nie można cofnąć.",
   "8a128c0014b1bd80": [
     "Scheduled tasks paused: ",
     ["tasks"],

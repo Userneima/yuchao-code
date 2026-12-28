@@ -10,6 +10,7 @@ import { AsyncResult } from "effect/reactivity";
 import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
 
 import * as Dialog from "../../components/ui/Dialog";
+import { useMakeThreadIndependent } from "./useMakeThreadIndependent";
 import { useThreadListActions } from "../home/useThreadListActions";
 import { serverEnvironment } from "../../state/server";
 import { shellEnvironment } from "../../state/shell";
@@ -53,6 +54,7 @@ export function ThreadHeader(props: {
   const environmentId = EnvironmentId.make(String(props.gitControls.environmentId));
   const serverConfig = useAtomValue(serverEnvironment.configValueAtom(environmentId));
   const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
+  const independent = useMakeThreadIndependent(environmentId);
   const { settleThread, unsettleThread } = useThreadListActions();
   const openInEditor = useAtomCommand(shellEnvironment.openInEditor, { reportFailure: false });
   const filesVisible = props.inspectorMode === "files" && panes.auxiliaryPaneVisible;
@@ -122,6 +124,21 @@ export function ThreadHeader(props: {
     });
   }
   const menus = [gitMenu, terminalMenu].filter((menu): menu is AppBarMenu => menu !== null);
+
+  if (thread && !props.draft && independent.supported(thread)) {
+    menus.push({
+      title: gt`More actions`,
+      icon: "ellipsis",
+      items: [
+        {
+          id: "make-independent",
+          title: gt`Make independent`,
+          icon: "arrow.up.forward.square",
+          onPress: () => independent.convert(thread),
+        },
+      ],
+    });
+  }
 
   return (
     <>

@@ -53,6 +53,7 @@ export const EMPTY_MCP_PROVIDER_SESSION_TOOLS: McpProviderSessionTools = {
 };
 
 export interface McpProviderSessionConfig {
+  readonly subagent?: boolean;
   readonly environmentId: EnvironmentId;
   readonly threadId: ThreadId;
   readonly providerSessionId: string;

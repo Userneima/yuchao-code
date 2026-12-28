@@ -350,6 +350,25 @@ it.effect("rejects an unknown organize target instead of archiving the calling t
       _tag: "Failure",
       failure: { message: expect.stringContaining('Unknown argument "threadIds"') },
     });
+    for (const target of [undefined, "other-thread"]) {
+      const result = yield* server
+        .callTool({
+          name: "t3_thread_organize",
+          arguments: { action: "make_independent", ...(target ? { threadId: target } : {}) },
+        })
+        .pipe(
+          Effect.provideService(McpInvocationContext.McpInvocationContext, {
+            ...scope,
+            thread: { ...scope.thread!, subagent: !target },
+          }),
+          Effect.provideService(McpSchema.McpServerClient, client),
+        );
+      expect(result.isError).toBe(false);
+      expect(dispatched.at(-1)).toMatchObject({
+        type: "thread.make-independent",
+        threadId: target ?? threadId,
+      });
+    }
   }).pipe(
     Effect.provide(
       layerThreadToolkit.pipe(

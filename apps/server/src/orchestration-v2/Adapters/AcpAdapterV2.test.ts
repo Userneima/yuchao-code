@@ -336,6 +336,7 @@ describe("acpToolCallDiffPatch", () => {
 function makeMockRuntime(input: {
   readonly childProcessSpawner: ChildProcessSpawner.ChildProcessSpawner["Service"];
   readonly mockAgentPath: string;
+  readonly roles?: Array<string | undefined>;
   readonly environment?:
     | Readonly<Record<string, string>>
     | ((runtimeOrdinal: number) => Readonly<Record<string, string>>);
@@ -365,6 +366,7 @@ function makeMockRuntime(input: {
   return (runtimeInput) =>
     Effect.gen(function* () {
       runtimeOrdinal += 1;
+      input.roles?.push(runtimeInput.processEnvironment?.T3CODE_IS_SUBAGENT);
       const protocolEvents = input.protocolEvents;
       const protocolLogging =
         protocolEvents === undefined
@@ -652,14 +654,20 @@ const pollProtocolMethods = (events: Queue.Queue<EffectAcpProtocol.AcpProtocolLo
 const makeInstructionCompactionHarness = Effect.fnUntraced(function* (
   environment: Readonly<Record<string, string>>,
   prepareAttachments = false,
+  delegated = false,
 ) {
   const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const selfInvocation = yield* resolveSelfInvocation();
   const mockAgentPath = yield* bundledMockAgentPath;
   const protocolEvents = yield* Queue.unbounded<EffectAcpProtocol.AcpProtocolLogEvent>();
   const instanceId = ProviderInstanceId.make("acp-test-instruction-compaction");
-  const threadId = ThreadId.make("thread-acp-instruction-compaction");
-  yield* (yield* McpProviderSessions.McpProviderSessions).set({
+  const threadId = ThreadId.make(
+    delegated ? "thread:delegated-task:acp" : "thread-acp-instruction-compaction",
+  );
+  const sessions = yield* McpProviderSessions.McpProviderSessions;
+  const roles: Array<string | undefined> = [];
+  yield* sessions.set({
+    subagent: delegated,
     environmentId: EnvironmentId.make("environment-acp-instruction-compaction"),
     threadId,
     providerSessionId: "mcp-session-acp-instruction-compaction",
@@ -704,6 +712,7 @@ const makeInstructionCompactionHarness = Effect.fnUntraced(function* (
         mockAgentPath,
         protocolEvents,
         environment,
+        roles,
         wrapRuntime: (runtime) => ({
           ...runtime,
           // The captured handlers deliver frames between turns, while no prompt is in flight.
@@ -765,18 +774,38 @@ const makeInstructionCompactionHarness = Effect.fnUntraced(function* (
   const sessionId = "mock-session-1";
   let lastTurnEvents: ReadonlyArray<Stream.Success<typeof runtime.events>> = [];
   return {
+    roles,
+    detach: Effect.gen(function* () {
+      const config = (yield* sessions.read(threadId))!;
+      yield* sessions.set({ ...config, subagent: false });
+      delegated = false;
+    }),
     lastTurnEvents: () => lastTurnEvents,
     runTurn: Effect.fnUntraced(function* (messageText: string, expectedStatus = "completed") {
+      const input = makeTurnInput({
+        threadId,
+        providerThread,
+        instanceId,
+        runtimePolicy,
+        now,
+        ordinal: ++ordinal,
+        messageText,
+      });
+      const parentThreadId = ThreadId.make("acp-parent");
       yield* runtime.startTurn(
-        makeTurnInput({
-          threadId,
-          providerThread,
-          instanceId,
-          runtimePolicy,
-          now,
-          ordinal: ++ordinal,
-          messageText,
-        }),
+        delegated
+          ? {
+              ...input,
+              appThread: {
+                ...input.appThread,
+                lineage: {
+                  parentThreadId,
+                  rootThreadId: parentThreadId,
+                  relationshipToParent: "subagent",
+                },
+              },
+            }
+          : input,
       );
       lastTurnEvents = Array.from(
         yield* runtime.events.pipe(
@@ -2452,6 +2481,18 @@ describe("AcpAdapterV2", () => {
         assert.equal(switchedModel.textBlockCount, 2);
         assert.include(switchedModel.prompt, "as composer-2");
       }).pipe(Effect.provide(layerTest)),
+  );
+
+  it.live("reloads a detached ACP child with top-level instructions and environment", () =>
+    Effect.gen(function* () {
+      const harness = yield* makeInstructionCompactionHarness({}, false, true);
+      assert.include((yield* harness.runTurn("Delegate."))[0]!.text, "delegated subagent");
+      yield* harness.detach;
+      const next = yield* harness.runTurn("Continue.");
+      assertReinjectedInstructions(next, "Continue.");
+      assert.notInclude(next[0]!.text, "running as a delegated subagent");
+      assert.deepEqual(harness.roles, ["1", undefined]);
+    }).pipe(Effect.provide(layerTest)),
   );
 
   it.live.each(["cancelled", "error"] as const)(

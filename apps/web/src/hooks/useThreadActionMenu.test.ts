@@ -58,7 +58,7 @@ vi.mock("../state/entities", () => ({
     title: "Thread",
     branch: "main",
     worktreePath: null,
-    runtime: null,
+    runtime: state.latestRun?.status === "running" ? { status: "running" } : null,
     latestRun: state.latestRun,
     lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: "thread" },
   }),
@@ -130,7 +130,10 @@ vi.mock("./useSettings", () => ({
     }),
 }));
 vi.mock("./useMakeThreadIndependent", () => ({
-  useMakeThreadIndependent: () => ({ supported: () => false, convert: vi.fn() }),
+  useMakeThreadIndependent: () => ({
+    supported: () => true,
+    convert: () => recordEffect("make-independent"),
+  }),
 }));
 vi.mock("./useThreadActions", () => ({
   canTurnThreadIntoProject: () => false,
@@ -182,6 +185,17 @@ beforeEach(() => {
 });
 
 describe("thread menu permissions", () => {
+  it("lets a running child leave its parent from the title menu", async () => {
+    state.granted.add("secondary");
+    state.latestRun = { status: "running", completedAt: null };
+    state.show.mockResolvedValue("make-independent");
+    createMenu().openMenu(position);
+    await state.completed.promise;
+    const item = state.show.mock.calls[0]![0].find((item) => item.id === "make-independent");
+    expect(item).toBeDefined();
+    expect(item?.disabled).not.toBe(true);
+    expect(state.effects).toEqual(["make-independent"]);
+  });
   it.each(["delete"] as const)("%s rechecks after the native menu closes", async (action) => {
     state.granted.add("secondary");
     const choice = deferred<ThreadActionMenuId | null>();

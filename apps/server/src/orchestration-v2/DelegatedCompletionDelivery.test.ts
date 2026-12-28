@@ -958,19 +958,19 @@ it.layer(layerTest)("delegated completion delivery repairs", (it) => {
       }),
   );
 
-  it.effect("acknowledging a queued wake's results rewrites it, then cancels it", () =>
+  it.effect.each(["ack", "detach"] as const)("%s trims a queued wake, then cancels it", (action) =>
     Effect.gen(function* () {
       const orchestrator = yield* Orchestrator.OrchestratorV2;
       const now = yield* DateTime.now;
-      const threadId = ThreadId.make("queued-wake-ack-parent");
-      const runId = RunId.make("queued-wake-ack-origin");
-      const taskId = NodeId.make("queued-wake-ack-first");
-      const siblingId = NodeId.make("queued-wake-ack-sibling");
+      const threadId = ThreadId.make(`queued-wake-${action}-parent`);
+      const runId = RunId.make(`queued-wake-${action}-origin`);
+      const taskId = NodeId.make(`queued-wake-${action}-first`);
+      const siblingId = NodeId.make(`queued-wake-${action}-sibling`);
       yield* seedParentWithTerminalTask({
         threadId,
-        projectId: ProjectId.make("queued-wake-ack-project"),
+        projectId: ProjectId.make(`queued-wake-${action}-project`),
         runId,
-        rootNodeId: NodeId.make("queued-wake-ack-root"),
+        rootNodeId: NodeId.make(`queued-wake-${action}-root`),
         taskId,
         deliveryState: "claimed",
         deliveryTaskIds: [taskId, siblingId],
@@ -984,7 +984,7 @@ it.layer(layerTest)("delegated completion delivery repairs", (it) => {
         type: "message.dispatch",
         createdBy: "agent",
         creationSource: "server",
-        commandId: CommandId.make("queued-wake-ack-wake"),
+        commandId: CommandId.make(`queued-wake-${action}-wake`),
         threadId,
         messageId: delivery.messageId,
         text: "Delegated tasks completed",
@@ -997,16 +997,61 @@ it.layer(layerTest)("delegated completion delivery repairs", (it) => {
           taskIds: delivery.taskIds,
         },
       });
-      const acknowledge = (id: NodeId) =>
-        orchestrator.dispatch({
-          type: "delegated_task.completion-delivery.acknowledge",
-          commandId: CommandId.make(`queued-wake-ack:${id}`),
-          parentThreadId: threadId,
-          taskId: id,
-          observedByRunId: runId,
-        });
+      const parent = yield* orchestrator.getThreadProjection(threadId);
+      const sink = yield* EventSink.EventSinkV2;
+      const resolve = (id: NodeId) =>
+        action === "detach"
+          ? Effect.gen(function* () {
+              const childId = ThreadId.make(`thread:${id}`);
+              const task = parent.subagents.find((task) => task.id === id)!;
+              yield* sink.write({
+                events: [
+                  {
+                    id: EventId.make(`create:${id}`),
+                    type: "thread.created",
+                    threadId: childId,
+                    occurredAt: now,
+                    payload: {
+                      ...parent.thread,
+                      id: childId,
+                      creationSource: "mcp",
+                      lineage: {
+                        parentThreadId: threadId,
+                        relationshipToParent: "subagent",
+                        rootThreadId: threadId,
+                      },
+                    },
+                  },
+                  {
+                    id: EventId.make(`bind:${id}`),
+                    type: "subagent.updated",
+                    threadId,
+                    occurredAt: now,
+                    payload: { ...task, childThreadId: childId },
+                  },
+                ],
+              });
+              yield* orchestrator.dispatch({
+                type: "thread.make-independent",
+                commandId: CommandId.make(`detach:${id}`),
+                threadId: childId,
+              });
+              const historical = (yield* orchestrator.getThreadProjection(threadId)).subagents.find(
+                (task) => task.id === id,
+              )!;
+              assert.equal(historical.status, "completed");
+              assert.equal(historical.result, "child finished");
+              assert.equal(historical.completionDelivery?.state, "disposed");
+            })
+          : orchestrator.dispatch({
+              type: "delegated_task.completion-delivery.acknowledge",
+              commandId: CommandId.make(`queued-wake-ack:${id}`),
+              parentThreadId: threadId,
+              taskId: id,
+              observedByRunId: runId,
+            });
 
-      yield* acknowledge(taskId);
+      yield* resolve(taskId);
       const rewritten = yield* orchestrator.getThreadProjection(threadId);
       const wake = rewritten.runs.find((run) => run.userMessageId === delivery.messageId)!;
       assert.equal(wake.status, "queued");
@@ -1014,7 +1059,7 @@ it.layer(layerTest)("delegated completion delivery repairs", (it) => {
       assert.deepEqual(message?.delegatedCompletion?.taskIds, [siblingId]);
       assert.equal(message?.text, `Delegated task ${siblingId} [completed]:\nchild finished`);
 
-      yield* acknowledge(siblingId);
+      yield* resolve(siblingId);
       const cancelled = yield* orchestrator.getThreadProjection(threadId);
       assert.equal(cancelled.runs.find((run) => run.id === wake.id)?.status, "cancelled");
       assert.equal(

@@ -5,6 +5,12 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Semaphore from "effect/Semaphore";
 
+// A cascading Stop can outlive its lineage read while waiting for a descendant lock.
+export const DelegatedStopAncestor = Context.Reference<ThreadId | undefined>(
+  "t3/orchestration-v2/DelegatedStopAncestor",
+  { defaultValue: () => undefined },
+);
+
 export class ThreadCommandExecutor extends Context.Service<
   ThreadCommandExecutor,
   KeyedLock.KeyedLock<ThreadId> & {

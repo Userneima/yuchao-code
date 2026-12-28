@@ -259,6 +259,7 @@ export const ProviderSessionManagerV2Error = Schema.Union([
 export type ProviderSessionManagerV2Error = typeof ProviderSessionManagerV2Error.Type;
 
 export interface ProviderSessionManagerV2Shape {
+  readonly clearSubagent: (threadId: ThreadId) => Effect.Effect<void>;
   readonly shutdown: Effect.Effect<void>;
   readonly open: (input: {
     readonly threadId: ThreadId;
@@ -808,7 +809,8 @@ export const layerWithOptions = (
                     (Option.isNone(backgroundWait) ||
                       resolved.capabilities.has("background-wait") === backgroundWait.value) &&
                     // A credential issued while the lineage read failed is replaced once it works.
-                    (resolved.thread.subagent === true) === subagent
+                    (resolved.thread.subagent === true) === subagent &&
+                    (existing.subagent === true) === subagent
                   ) {
                     // The credential stays; the user's tools are re-read on
                     // every prepare so a reopened process picks up an edit. Routing reads the
@@ -3672,6 +3674,16 @@ export const layerWithOptions = (
         );
 
       return ProviderSessionManagerV2.of({
+        clearSubagent: Effect.fn("ProviderSessionManager.clearSubagent")(function* (threadId) {
+          yield* mcpPrepareLock.withLock(
+            threadId,
+            Effect.gen(function* () {
+              yield* mcpSessionRegistry.clearSubagent(threadId);
+              const current = yield* mcpSessions.read(threadId);
+              if (current?.subagent) yield* mcpSessions.set({ ...current, subagent: false });
+            }),
+          );
+        }),
         shutdown,
         checkCompatible: Effect.fn("ProviderSessionManagerV2.checkCompatible")(function* (input) {
           const live = (yield* Ref.get(sessions)).get(sessionKey(input.providerSessionId));

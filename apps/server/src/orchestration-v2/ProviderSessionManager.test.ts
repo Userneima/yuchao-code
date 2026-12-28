@@ -2510,6 +2510,11 @@ it.effect.each([{ relationshipToParent: "subagent", subagent: true }] as const)(
         );
         assert.isDefined(token);
         assert.equal((yield* registry.resolve(token!))?.thread.subagent, subagent);
+        const sessions = yield* McpProviderSessions.McpProviderSessions;
+        assert.equal((yield* sessions.read(threadId))?.subagent, true);
+        yield* manager.clearSubagent(threadId);
+        assert.equal((yield* registry.resolve(token!))?.thread.subagent, false);
+        assert.equal((yield* sessions.read(threadId))?.subagent, false);
         yield* manager.close(providerSessionId);
       });
 

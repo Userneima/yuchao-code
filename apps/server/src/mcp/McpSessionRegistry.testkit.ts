@@ -23,6 +23,7 @@ export const layer = Layer.succeed(
     touch: () => Effect.void,
     revokeProviderSession: () => Effect.void,
     revokeThread: () => Effect.void,
+    clearSubagent: () => Effect.void,
     revokeAll: Effect.void,
   }),
 );

@@ -113,6 +113,11 @@ const make = Effect.gen(function* () {
           const child = yield* projections.getThreadRecords(task.childThreadId, [
             "runtimeRequests",
           ]);
+          if (
+            child.thread.lineage.parentThreadId !== event.threadId ||
+            child.thread.lineage.relationshipToParent !== "subagent"
+          )
+            continue;
           for (const request of child.runtimeRequests) {
             if (
               request.kind !== "user_input" ||
