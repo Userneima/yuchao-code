@@ -15,7 +15,9 @@ vi.mock("@react-navigation/native", () => ({
   useIsFocused: () => useIsFocusedMock(),
 }));
 vi.mock("./AndroidScreenHeader.android", () => ({
-  AndroidScreenHeader: (props: { readonly title: string }) => <h1>{props.title}</h1>,
+  AndroidScreenHeader: (props: { readonly title: string; readonly titleContent?: ReactNode }) => (
+    <h1>{props.titleContent ?? props.title}</h1>
+  ),
 }));
 vi.mock("./WorkspaceAppBar.android", () => ({
   useHasWorkspaceAppBar: () => false,
@@ -87,4 +89,13 @@ it("keeps the refresh button while searching in a bottom sheet", () => {
 
   const refresh = container.querySelector<HTMLButtonElement>('[aria-label="Refresh branches"]');
   expect(refresh?.disabled).toBe(true);
+});
+
+it("keeps custom title presses in the top bar", () => {
+  const rename = vi.fn();
+  const container = render(
+    <AppBar title="Thread" titleContent={<button onClick={rename}>Thread</button>} />,
+  );
+  container.querySelector<HTMLButtonElement>("h1 button")!.click();
+  expect(rename).toHaveBeenCalledOnce();
 });

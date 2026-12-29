@@ -1190,7 +1190,7 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
         source={fullScreenPreview}
         onRequestClose={() => setFullScreenPreview(null)}
       />
-      {Platform.OS === "ios" && mediaActions.saved ? (
+      {Platform.OS === "ios" && mediaActions.showSavedToast ? (
         <View
           pointerEvents="none"
           className="absolute inset-x-6 z-50"

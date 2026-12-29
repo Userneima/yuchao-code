@@ -17,6 +17,7 @@ import type { ThreadFeedEntry } from "@t3tools/client-runtime/work-log/thread-fe
 import type { MarkdownImageRenderer } from "../native/SelectableMarkdownText";
 import type { FilePreviewItem, FilePreviewSource } from "../components/ui/FilePreviewModal.types";
 
+const videoActions = vi.hoisted(() => vi.fn());
 const audio = vi.hoisted(() => ({
   status: {
     playing: false,
@@ -151,7 +152,7 @@ vi.mock("../components/MediaActionsMenu", () => ({
   MediaActionsMenu: ({ children }: { children?: ReactNode }) => children,
 }));
 vi.mock("../state/mediaActions", () => ({
-  useMediaActions: () => ({ sharing: false, actions: [] }),
+  useMediaActions: () => videoActions() ?? { sharing: false, actions: [] },
 }));
 vi.mock("./videoAudioSession", () => ({
   useMediaAudioSessionHold() {},
@@ -478,6 +479,79 @@ describe("ThreadInlineFilePreview playback", () => {
     await act(async () => play.click());
     expect(audio.played).toHaveBeenCalledTimes(3);
     expect(audio.enabled).toBe(true);
+  });
+
+  it("keeps sharing and retry available after a denied gallery write", async () => {
+    const container = document.createElement("div");
+    root = createRoot(container);
+    const share = vi.fn();
+    const retry = vi.fn();
+    videoActions.mockReturnValue({
+      retryVideo: true,
+      videoFailure: "Permission denied",
+      actions: [
+        { id: "save-to-library", title: "Retry", run: retry },
+        { id: "save", title: "Share", run: share },
+        { id: "copy-full-path", title: "Copy path", run: vi.fn() },
+      ],
+    });
+    try {
+      await act(async () =>
+        root!.render(
+          createElement(MediaVideoPlayer, {
+            uri: "https://example.com/clip.mp4",
+            name: "clip.mp4",
+            thumbnailKey: "clip",
+          }),
+        ),
+      );
+      expect(container.textContent).toContain("Permission denied");
+      container.querySelector<HTMLButtonElement>('button[aria-label="Share"]')!.click();
+      container.querySelector<HTMLButtonElement>('button[aria-label="Retry"]')!.click();
+      expect(share).toHaveBeenCalledOnce();
+      expect(retry).toHaveBeenCalledOnce();
+    } finally {
+      videoActions.mockReset();
+    }
+  });
+
+  it("offers cancel only during transfer, then shows gallery status", async () => {
+    const container = document.createElement("div");
+    root = createRoot(container);
+    const cancelDownload = vi.fn();
+    const render = async (title: string, downloading: boolean) => {
+      videoActions.mockReturnValue({
+        saving: true,
+        actions: [{ id: "save-to-library", title, disabled: true }],
+        transferSize: downloading ? "48.0 MB / 126.0 MB" : null,
+        cancelDownload: downloading ? cancelDownload : undefined,
+      });
+      await act(async () =>
+        root!.render(
+          createElement(MediaVideoPlayer, {
+            uri: "https://example.com/clip.mp4",
+            name: "clip.mp4",
+            thumbnailKey: "clip",
+          }),
+        ),
+      );
+    };
+    try {
+      await render("Downloading 38%", true);
+      expect(container.textContent).toContain("Downloading 38%");
+      expect(container.textContent).toContain("48.0 MB / 126.0 MB");
+      const cancel = [...container.querySelectorAll("button")].find(
+        (button) => button.textContent === "Cancel",
+      );
+      cancel!.click();
+      expect(cancelDownload).toHaveBeenCalledOnce();
+      await render("Saving to gallery…", false);
+      expect(container.textContent).toContain("Saving to gallery…");
+      expect(container.textContent).not.toContain("Cancel");
+      expect(container.textContent).not.toContain("126.0 MB");
+    } finally {
+      videoActions.mockReset();
+    }
   });
 
   it("keeps thread video playback and native controls working after audio releases", async () => {

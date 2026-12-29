@@ -226,6 +226,7 @@ export async function downloadAttachmentForPreview(input: {
   readonly url: string;
   readonly attachment: AttachmentFileMetadata;
   readonly signal: AbortSignal;
+  readonly onProgress?: (data: import("expo-file-system").DownloadProgress) => void;
   readonly allowInlineImage?: boolean;
 }): Promise<AttachmentPreviewFile | null> {
   if (input.signal.aborted) return null;
@@ -254,7 +255,10 @@ export async function downloadAttachmentForPreview(input: {
         await cached.file.write(Uint8Array.from(bytes));
       }
     } else {
-      await File.downloadFileAsync(input.url, cached.file, { signal: input.signal });
+      await File.downloadFileAsync(input.url, cached.file, {
+        signal: input.signal,
+        ...(input.onProgress ? { onProgress: input.onProgress } : {}),
+      });
     }
     if (input.signal.aborted) {
       cached.preview.dispose();

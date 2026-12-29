@@ -121,6 +121,9 @@ function OpenVideoPreviewModal(props: {
     onAttachFile: props.onAttachFile,
   });
   const saveToLibrary = mediaActions.actions.find(({ id }) => id === "save-to-library");
+  const saveLabel = mediaActions.saved
+    ? gt({ context: "confirmation after saving media" })`Saved`
+    : saveToLibrary?.title;
 
   return (
     <Modal
@@ -166,15 +169,40 @@ function OpenVideoPreviewModal(props: {
             {playback.error}
           </AppText>
         ) : null}
-        {saveToLibrary ? (
+        {mediaActions.videoFailure ? (
+          <AppText accessibilityRole="alert" className="px-4 text-sm text-white">
+            {mediaActions.videoFailure}
+          </AppText>
+        ) : null}
+        {saveToLibrary && mediaActions.saving ? (
+          <View className="mx-4 my-3 min-h-12 flex-row items-center justify-center gap-3">
+            <View className="shrink">
+              <AppText className="font-t3-medium text-base text-white">
+                {saveToLibrary.title}
+              </AppText>
+              {mediaActions.transferSize ? (
+                <AppText className="text-sm text-white">{mediaActions.transferSize}</AppText>
+              ) : null}
+            </View>
+            {mediaActions.cancelDownload ? (
+              <Pressable
+                accessibilityRole="button"
+                onPress={mediaActions.cancelDownload}
+                className="min-h-12 justify-center px-3"
+              >
+                <AppText className="text-base text-white">{gt`Cancel`}</AppText>
+              </Pressable>
+            ) : null}
+          </View>
+        ) : saveToLibrary ? (
           <Pressable
             accessibilityRole="button"
-            accessibilityLabel={saveToLibrary.title}
+            accessibilityLabel={saveLabel}
             disabled={playback.uri === null || saveToLibrary.disabled}
             onPress={saveToLibrary.run}
             className="mx-4 my-3 min-h-12 items-center justify-center rounded-xl bg-white/15 px-4"
           >
-            <AppText className="font-t3-medium text-base text-white">{saveToLibrary.title}</AppText>
+            <AppText className="font-t3-medium text-base text-white">{saveLabel}</AppText>
           </Pressable>
         ) : (
           <Pressable

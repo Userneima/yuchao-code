@@ -149,10 +149,13 @@ describe("downloadAndShareAttachment", () => {
 describe("attachment preview files", () => {
   it("downloads for playback without requiring a share sheet and removes the file on close", async () => {
     mocks.available.mockResolvedValue(false);
+    const onProgress = vi.fn();
     const file = await downloadAttachmentForPreview({
+      onProgress,
       ...input,
       signal: new AbortController().signal,
     });
+    expect(mocks.download.mock.calls[0]![2].onProgress).toBe(onProgress);
     expect(file?.uri.endsWith("/report.pdf")).toBe(true);
     expect(mocks.available).not.toHaveBeenCalled();
     expect(mocks.deleted).not.toHaveBeenCalled();

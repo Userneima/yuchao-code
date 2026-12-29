@@ -1,4 +1,13 @@
-import { useState } from "react";
+import { Platform, Pressable, useWindowDimensions } from "react-native";
+import { AppText } from "../../components/ui/AppText";
+import { INSPECTOR_MIN_MAIN_WIDTH } from "../../lib/layout";
+import {
+  BAR_BUTTON_WIDTH,
+  HeaderItemsWidthContext,
+  titleButtonWidth,
+} from "../../native/header-items-width";
+import { useNativeColumnLayoutMetrics } from "../../native/native-layout-metrics";
+import { use, useState } from "react";
 import { mobilePreferencesAtom } from "../../state/preferences";
 import { ThreadPinsSheet } from "./ThreadPinsSheet";
 import { useGT, useMessages } from "gt-react-native";
@@ -31,6 +40,58 @@ import {
   type ThreadGitControlsProps,
 } from "./ThreadGitControls";
 
+function ThreadTitleButton(props: {
+  readonly columnWidth: number;
+  readonly title: string;
+  readonly subtitle: string;
+  readonly onPress: () => void;
+}) {
+  const gt = useGT();
+  const itemsWidth = use(HeaderItemsWidthContext);
+  const ios = Platform.OS === "ios";
+  return (
+    <Pressable
+      accessibilityRole="button"
+      accessibilityLabel={[props.title, props.subtitle].filter(Boolean).join(", ")}
+      accessibilityHint={gt`Rename thread`}
+      onPress={props.onPress}
+      className={
+        ios
+          ? "min-h-11 items-center justify-center active:opacity-60"
+          : "min-h-12 justify-center active:opacity-60"
+      }
+      style={
+        ios
+          ? {
+              minWidth: BAR_BUTTON_WIDTH,
+              maxWidth: titleButtonWidth(props.columnWidth, itemsWidth ?? 160),
+            }
+          : undefined
+      }
+    >
+      <AppText
+        numberOfLines={1}
+        maxFontSizeMultiplier={ios && props.subtitle ? 1.15 : undefined}
+        className={
+          ios ? "text-[17px] font-semibold text-header-foreground" : "text-header-foreground"
+        }
+        textRole={ios ? undefined : "title"}
+      >
+        {props.title}
+      </AppText>
+      {props.subtitle ? (
+        <AppText
+          numberOfLines={1}
+          maxFontSizeMultiplier={ios ? 1.15 : undefined}
+          className="text-xs text-foreground-muted"
+        >
+          {props.subtitle}
+        </AppText>
+      ) : null}
+    </Pressable>
+  );
+}
+
 export function ThreadHeader(props: {
   readonly title: string;
   readonly subtitle: string;
@@ -46,8 +107,17 @@ export function ThreadHeader(props: {
 }) {
   const gt = useGT();
   const m = useMessages();
+  // The native header renders beside the column provider, outside its measured subtree.
+  const { width } = useWindowDimensions();
   const goBack = useWorkspaceBackNavigation();
-  const { toggleAuxiliaryPane, startNewTask } = useAdaptiveWorkspaceLayout();
+  const { toggleAuxiliaryPane, startNewTask, layout } = useAdaptiveWorkspaceLayout();
+  const measuredWidth = useNativeColumnLayoutMetrics()?.width;
+  const columnWidth =
+    measuredWidth && measuredWidth > 0
+      ? measuredWidth
+      : layout.usesSplitView
+        ? Math.min(width, INSPECTOR_MIN_MAIN_WIDTH)
+        : width;
   const { panes } = useWorkspacePaneState();
   const gitMenu = useThreadGitMenuDefinition(props.gitControls);
   const terminalMenu = threadTerminalMenu(props.gitControls, m);
@@ -55,7 +125,7 @@ export function ThreadHeader(props: {
   const serverConfig = useAtomValue(serverEnvironment.configValueAtom(environmentId));
   const canOperate = useEnvironmentScope(environmentId, AuthOrchestrationOperateScope);
   const independent = useMakeThreadIndependent(environmentId);
-  const { settleThread, unsettleThread } = useThreadListActions();
+  const { settleThread, unsettleThread, renameThread } = useThreadListActions();
   const openInEditor = useAtomCommand(shellEnvironment.openInEditor, { reportFailure: false });
   const filesVisible = props.inspectorMode === "files" && panes.auxiliaryPaneVisible;
   const actions: AppBarAction[] = props.hasThreadCwd
@@ -145,6 +215,28 @@ export function ThreadHeader(props: {
       <AppBar
         title={props.title}
         subtitle={props.subtitle}
+        optionsVersion={[
+          columnWidth,
+          thread?.environmentId,
+          thread?.id,
+          props.subtitle,
+          canOperate,
+          props.draft,
+        ]}
+        titleColumnWidth={thread && !props.draft && canOperate ? columnWidth : undefined}
+        titleContent={
+          thread && !props.draft && canOperate ? (
+            <ThreadTitleButton
+              columnWidth={columnWidth}
+              title={props.title}
+              subtitle={props.subtitle}
+              onPress={() => {
+                if (readEnvironmentScope(thread.environmentId, AuthOrchestrationOperateScope))
+                  renameThread(thread);
+              }}
+            />
+          ) : undefined
+        }
         onBackToList={goBack}
         onCompose={props.draft ? undefined : startNewTask}
         backInSplitView={

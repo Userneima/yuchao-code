@@ -158,11 +158,12 @@ export function resolveThreadListV2SnoozeMenuSelection(input: {
   return preset ? { _tag: "selected", preset } : { _tag: "expired" };
 }
 
-// Nested keeps iOS menus short: UIKit scrolls a taller menu, and that scroll
-// cancels press-drag-release selection.
+// Keep the first level short enough for press-drag-release. Existing groups
+// and snooze presets already use the third (last) native menu level.
 export function layoutThreadListV2RowMenuActions(
   input: {
-    readonly nested: boolean;
+    readonly access: "operate" | "triage" | "read";
+    readonly primary: MenuAction;
     readonly direct: readonly MenuAction[];
     readonly reorder: readonly MenuAction[];
     readonly pin: readonly MenuAction[];
@@ -170,31 +171,61 @@ export function layoutThreadListV2RowMenuActions(
   },
   resolve: MessageResolver = m,
 ): MenuAction[] {
-  if (!input.nested) {
-    return [...input.direct, ...input.reorder, ...input.pin, ...input.secondary];
+  const operate = input.access === "operate";
+  const triage = input.access !== "read";
+  const organize: MenuAction[] = [];
+  const copy: MenuAction[] = [];
+  const more: MenuAction[] = [];
+  const rename: MenuAction[] = [];
+  for (const action of input.direct) {
+    switch (action.id) {
+      case "thread-group":
+        organize.push(action);
+        break;
+      case "select":
+        if (triage) organize.push(action);
+        break;
+      case "move-workspace":
+      case "group-under":
+      case "ungroup":
+        if (operate) organize.push(action);
+        break;
+      case "copy-thread":
+      case "copy-thread-id":
+        if (operate) copy.push(action);
+        break;
+      case "children":
+        more.push(action);
+        break;
+      case "snooze":
+        if (triage) more.unshift(action);
+        break;
+      default:
+        if (operate) more.push(action);
+    }
   }
-  return [
-    ...input.direct,
-    ...input.pin,
-    {
-      id: "more",
-      title: resolve(msg({ context: "menu that holds more thread actions" })`More`),
-      image: "ellipsis.circle",
-      subactions: [
-        ...(input.reorder.length > 1
-          ? [
-              {
-                id: "arrange-menu",
-                title: resolve(msg({ context: "submenu for reordering threads" })`Arrange`),
-                image: "arrow.up.arrow.down",
-                subactions: [...input.reorder],
-              },
-            ]
-          : input.reorder),
-        ...input.secondary,
-      ],
-    },
-  ];
+  if (operate) {
+    organize.push(...input.reorder);
+    for (const action of input.secondary) {
+      if (action.id === "rename") rename.push(action);
+      else more.push(action);
+    }
+  }
+  const items = [...rename, ...(operate ? input.pin : [])];
+  if (operate || (triage && input.primary.id !== "archive")) items.push(input.primary);
+  const addGroup = (id: string, title: string, image: string, subactions: MenuAction[]) => {
+    if (subactions.length === 1) items.push(...subactions);
+    else if (subactions.length) items.push({ id, title, image, subactions });
+  };
+  addGroup("organize", resolve(msg("Organize")), "folder", organize);
+  addGroup("copy", resolve(msg("Copy")), "doc.on.doc", copy);
+  addGroup(
+    "more",
+    resolve(msg({ context: "menu that holds more thread actions" })`More`),
+    "ellipsis.circle",
+    more,
+  );
+  return items;
 }
 
 export function resolveThreadListV2SnoozeGateExpiryMs(

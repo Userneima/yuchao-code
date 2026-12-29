@@ -23,7 +23,11 @@ export function VideoAttachmentTile(props: {
   readonly style?: StyleProp<ViewStyle>;
 }) {
   const gt = useGT();
-  const mediaActions = useMediaActions(props.disabled ? undefined : props.actionsSource);
+  const mediaActions = useMediaActions(
+    props.disabled ? undefined : props.actionsSource,
+    undefined,
+    { videoMenuOnly: true },
+  );
   const hasActions = mediaActions.actions.length > 0;
   return (
     <PresentationSource

@@ -179,6 +179,36 @@ function VideoActionBar(props: {
     media.actions.some(({ id }) => id !== "save-to-library" && id !== "save");
   if (!saveToLibrary && !shareAction && !hasMoreActions) return null;
 
+  if (media.saving && saveToLibrary) {
+    return (
+      <View
+        className="mt-1 min-h-[44px] flex-row items-center gap-2"
+        style={{
+          width: "100%",
+          maxWidth: props.maxWidth ?? 480,
+          justifyContent: props.align === "end" ? "flex-end" : "flex-start",
+        }}
+      >
+        <View className="shrink rounded-2xl border border-border-subtle bg-secondary px-3 py-1.5">
+          <AppText className="font-t3-medium text-xs text-secondary-foreground">
+            {saveToLibrary.title}
+          </AppText>
+          {media.transferSize ? (
+            <AppText className="text-xs text-secondary-foreground">{media.transferSize}</AppText>
+          ) : null}
+        </View>
+        {media.cancelDownload ? (
+          <Pressable
+            accessibilityRole="button"
+            onPress={media.cancelDownload}
+            className="min-h-[44px] justify-center px-2 android:min-h-[48px]"
+          >
+            <AppText className="text-sm text-foreground">{gt`Cancel`}</AppText>
+          </Pressable>
+        ) : null}
+      </View>
+    );
+  }
   const savedAccessibilityLabel =
     Platform.OS === "ios"
       ? gt`Saved to Photos`
@@ -206,17 +236,13 @@ function VideoActionBar(props: {
           className="mr-1 min-h-[44px] justify-center active:opacity-70 android:min-h-[48px]"
         >
           <View className="flex-row items-center gap-1.5 rounded-full border border-border-subtle bg-secondary px-3 py-1.5">
-            {media.saving ? (
-              <AppActivityIndicator size="small" colorClassName="accent-secondary-foreground" />
-            ) : (
-              <SymbolView
-                name={media.saved ? "checkmark" : "tray.and.arrow.down"}
-                size={14}
-                tintColorClassName={
-                  saveToLibrary.disabled ? "accent-foreground-muted" : "accent-secondary-foreground"
-                }
-              />
-            )}
+            <SymbolView
+              name={media.saved ? "checkmark" : "tray.and.arrow.down"}
+              size={14}
+              tintColorClassName={
+                saveToLibrary.disabled ? "accent-foreground-muted" : "accent-secondary-foreground"
+              }
+            />
             <AppText
               numberOfLines={1}
               className={
@@ -225,8 +251,8 @@ function VideoActionBar(props: {
                   : "font-t3-medium text-xs text-secondary-foreground"
               }
             >
-              {media.saving
-                ? gt`Saving…`
+              {media.retryVideo
+                ? saveToLibrary.title
                 : media.saved
                   ? gt({ context: "confirmation after saving media" })`Saved`
                   : gt({ context: "verb, saves video to device library" })`Save`}
@@ -418,11 +444,22 @@ function MediaVideoPlayerContent(props: MediaVideoPlayerProps) {
   );
   const showActionBar = !props.expanded && mediaActions.actions.length > 0;
   const actionBar = showActionBar ? (
-    <VideoActionBar
-      media={mediaActions}
-      hideMoreActions={props.hideMoreActions}
-      align={props.fitToVideo ? "end" : "start"}
-    />
+    <>
+      {mediaActions.videoFailure ? (
+        <AppText
+          accessibilityRole="alert"
+          className="mt-1 text-xs text-foreground"
+          style={{ maxWidth: 480 }}
+        >
+          {mediaActions.videoFailure}
+        </AppText>
+      ) : null}
+      <VideoActionBar
+        media={mediaActions}
+        hideMoreActions={props.hideMoreActions}
+        align={props.fitToVideo ? "end" : "start"}
+      />
+    </>
   ) : null;
   if (!props.fitToVideo) {
     return actionBar ? (

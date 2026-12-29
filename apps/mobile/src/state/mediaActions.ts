@@ -1,3 +1,4 @@
+import { runVideoSave, useVideoSave, videoSaveKey } from "./videoSaves";
 import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import * as Dialog from "../components/ui/Dialog";
@@ -21,7 +22,7 @@ import * as Haptics from "expo-haptics";
 import { useEffect, useRef, useState } from "react";
 import { AccessibilityInfo, Platform, ToastAndroid } from "react-native";
 
-import { useRefreshAssetUrl } from "./assets";
+import { refreshAssetUrl, useRefreshAssetUrl } from "./assets";
 import { appAtomRegistry } from "./atom-registry";
 import { useEnvironmentQuery } from "./query";
 import { environmentSession } from "./session";
@@ -34,9 +35,20 @@ import { copyTextWithHaptic } from "../lib/copyTextWithHaptic";
 import { loadLocalAttachmentPreview } from "../lib/localAttachmentPreview";
 import { mediaLibraryKind, saveToMediaLibrary } from "../lib/saveToMediaLibrary";
 
-type MediaMenuActionId = MediaActionId | "add-to-chat";
+import type { DownloadProgress } from "expo-file-system";
+
+type MediaMenuActionId = MediaActionId | "add-to-chat" | "cancel-download";
 
 const SAVED_CONFIRMATION_MS = 2_000;
+
+function transferSize(data: DownloadProgress | null) {
+  if (!data || data.bytesWritten <= 0) return null;
+  const size = (bytes: number) =>
+    bytes < 1_000_000 ? Math.ceil(bytes / 1000) + " KB" : (bytes / 1_000_000).toFixed(1) + " MB";
+  return data.totalBytes > 0
+    ? size(data.bytesWritten) + " / " + size(data.totalBytes)
+    : size(data.bytesWritten);
+}
 
 function allowsHostMedia(session: SessionGrantInput | null) {
   return session === null || sessionGrantsScope(session, AuthFilesystemReadScope);
@@ -52,6 +64,7 @@ export function useMediaActions(
   source: MediaActionsSource | undefined,
   onOpenFile?: () => void,
   options?: {
+    readonly videoMenuOnly?: boolean;
     readonly getSaveImageSignal?: () => AbortSignal;
     readonly onAttachFile?: AttachPreviewFile | undefined;
   },
@@ -77,7 +90,12 @@ export function useMediaActions(
   const libraryKind = source ? mediaLibraryKind(source.mimeType) : null;
   const controller = useRef<AbortController | null>(null);
   const savedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [busy, setBusy] = useState<"share" | "save-to-library" | "attach-file" | null>(null);
+  const videoKey = source && libraryKind === "video" ? videoSaveKey(source) : null;
+  const video = useVideoSave(videoKey);
+  const [localBusy, setBusy] = useState<"share" | "save-to-library" | "attach-file" | null>(null);
+  const busy =
+    video?.phase === "download" || video?.phase === "library" ? "save-to-library" : localBusy;
+  const transfer = video?.phase === "download" ? video.progress : null;
   const [saved, setSaved] = useState(false);
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- cancels page-owned work and stops updating busy state on unmount
   useEffect(
@@ -92,7 +110,7 @@ export function useMediaActions(
     kind: NonNullable<typeof busy>,
     task: (source: MediaActionsSource, signal: AbortSignal) => Promise<void>,
   ) => {
-    if (!source || controller.current || !canReadHostMedia(hostEnvironmentId)) return;
+    if (!source || busy || controller.current || !canReadHostMedia(hostEnvironmentId)) return;
     const request = new AbortController();
     controller.current = request;
     setBusy(kind);
@@ -126,7 +144,12 @@ export function useMediaActions(
   };
 
   const hostUri = async (source: MediaActionsSource, signal: AbortSignal) => {
-    const uri = "uri" in source ? normalizeNativeMarkdownUrl(source.uri) : await refresh();
+    const uri =
+      "uri" in source
+        ? normalizeNativeMarkdownUrl(source.uri)
+        : videoKey && "resource" in source
+          ? await refreshAssetUrl(source.environmentId, source.resource, signal)
+          : await refresh();
     if (signal.aborted || !canReadHostMedia(hostEnvironmentId)) return null;
     if (uri === null) {
       throw new Error(m(msg("The file could not be loaded. Reconnect and try again.")));
@@ -159,6 +182,7 @@ export function useMediaActions(
     source: MediaActionsSource,
     signal: AbortSignal,
     allowInlineImage = false,
+    onProgress?: (data: DownloadProgress) => void,
   ) => {
     if ("attachment" in source) return loadLocalAttachmentPreview(source.attachment, signal);
     const uri = await hostUri(source, signal);
@@ -169,11 +193,47 @@ export function useMediaActions(
       attachment: { name: source.name, mimeType: source.mimeType },
       signal,
       allowInlineImage,
+      ...(onProgress ? { onProgress } : {}),
     });
   };
 
-  const saveToLibrary = () =>
-    run("save-to-library", async (source, signal) => {
+  const confirmSaved = () => {
+    // The menu or viewer stays as it was, so Android says where the file went.
+    if (Platform.OS === "android") {
+      const folder = libraryKind === "video" ? "Movies/T3 Code" : "Pictures/T3 Code";
+      ToastAndroid.show(gt`Saved to ${{ folder }}`, ToastAndroid.SHORT);
+    } else if (Platform.OS === "ios") {
+      AccessibilityInfo.announceForAccessibility(m(msg("Saved to Photos")));
+    }
+  };
+  const saveToLibrary = () => {
+    if (videoKey && source) {
+      if (busy || !canReadHostMedia(hostEnvironmentId)) return;
+      return runVideoSave(
+        videoKey,
+        (signal, progress) => localMediaFile(source, signal, false, progress),
+        async (uri) => {
+          if (!canReadHostMedia(hostEnvironmentId)) throw new Error(m(msg("Could not save video")));
+          await saveToMediaLibrary(uri, source.mimeType, source.name);
+          // A notification failure must never invite a duplicate gallery write.
+          try {
+            confirmSaved();
+            void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(
+              () => {},
+            );
+          } catch {
+            // System feedback is best effort.
+          }
+        },
+        (error) => {
+          const title = m(msg("Could not save video"));
+          const reason = error ? errorDisplayMessage(error, m) : null;
+          if (options?.videoMenuOnly) Dialog.alert(title, reason ?? m(msg("Try again.")));
+          return reason ?? title;
+        },
+      );
+    }
+    return run("save-to-library", async (source, signal) => {
       if (savedTimer.current !== null) {
         clearTimeout(savedTimer.current);
         savedTimer.current = null;
@@ -195,15 +255,20 @@ export function useMediaActions(
           setSaved(false);
         }, SAVED_CONFIRMATION_MS);
       }
-      // The menu or viewer stays as it was, so Android says where the file went.
-      if (Platform.OS === "android") {
-        const folder = libraryKind === "video" ? "Movies/T3 Code" : "Pictures/T3 Code";
-        ToastAndroid.show(gt`Saved to ${{ folder }}`, ToastAndroid.SHORT);
-      } else if (Platform.OS === "ios") {
-        AccessibilityInfo.announceForAccessibility(m(msg("Saved to Photos")));
-      }
+      confirmSaved();
     });
-
+  };
+  const retryVideo = video?.phase === "failed" || video?.phase === "cancelled";
+  const videoStatus = retryVideo
+    ? gt`Retry`
+    : video?.phase === "library"
+      ? gt`Saving to gallery…`
+      : !transfer || transfer.bytesWritten === 0
+        ? gt`Connecting…`
+        : transfer.totalBytes > 0
+          ? gt`Downloading ${{ percent: Math.min(99, Math.floor((100 * transfer.bytesWritten) / transfer.totalBytes)) }}%`
+          : gt`Downloading…`;
+  const videoTitle = video?.phase === "download" && video.stalled ? gt`No progress` : videoStatus;
   const reference = source?.reference;
   const onAttachFile = options?.onAttachFile;
   const relativePath = reference?.kind === "file" ? reference.relativePath : undefined;
@@ -211,6 +276,9 @@ export function useMediaActions(
   const actions: { id: MediaMenuActionId; title: string; run: () => void; disabled?: boolean }[] =
     source
       ? [
+          ...(options?.videoMenuOnly && video?.phase === "download"
+            ? [{ id: "cancel-download" as const, title: gt`Cancel`, run: video.cancel }]
+            : []),
           ...(onAttachFile
             ? [
                 {
@@ -279,8 +347,8 @@ export function useMediaActions(
                   id: "save-to-library" as const,
                   title:
                     libraryKind === "video"
-                      ? busy === "save-to-library"
-                        ? gt`Saving video…`
+                      ? busy === "save-to-library" || retryVideo
+                        ? videoTitle
                         : gt`Save video`
                       : busy === "save-to-library"
                         ? gt`Saving image…`
@@ -308,7 +376,12 @@ export function useMediaActions(
     actions,
     sharing: busy === "share",
     saving: busy === "save-to-library",
-    saved,
+    showSavedToast: !videoKey && saved,
+    saved: videoKey ? video?.phase === "saved" : saved,
+    cancelDownload: video?.phase === "download" ? video.cancel : undefined,
+    retryVideo,
+    videoFailure: video?.phase === "failed" ? video.reason : null,
+    transferSize: transferSize(transfer),
     share,
     saveToLibrary,
   };

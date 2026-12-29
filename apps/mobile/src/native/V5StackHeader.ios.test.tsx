@@ -27,6 +27,12 @@ vi.mock("react-native-screens", () => ({
   },
 }));
 
+import {
+  shouldGroupTitleTools,
+  titleButtonWidth,
+  BAR_MARGINS,
+  BAR_BUTTON_WIDTH,
+} from "./header-items-width";
 import { V5StackHeader } from "./V5StackHeader.ios";
 
 it.each(["leadingItems", "trailingItems", "toolbarItems"] as const)(
@@ -74,3 +80,15 @@ it.each(["leadingItems", "trailingItems", "toolbarItems"] as const)(
     }
   },
 );
+
+it.each([320, 375, 390])("keeps a tappable title when a %dpt column has many controls", (width) => {
+  const fixed = 4;
+  const tools = 5;
+  expect(shouldGroupTitleTools(width, fixed, tools)).toBe(true);
+  const occupied = BAR_MARGINS + (fixed + 1) * BAR_BUTTON_WIDTH;
+  const limit = titleButtonWidth(width, occupied);
+  expect(limit).toBeGreaterThanOrEqual(44);
+  expect(limit + occupied).toBeLessThanOrEqual(width);
+  expect(titleButtonWidth(width, 428)).toBe(44);
+  expect(shouldGroupTitleTools(width, 1, 2)).toBe(false);
+});

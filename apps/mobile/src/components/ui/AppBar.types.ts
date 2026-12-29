@@ -79,8 +79,10 @@ export interface AppBarSearch {
 
 export interface AppBarProps {
   readonly title: string;
-  /** Android: replaces the title text, such as the brand title. iOS ignores it. */
+  /** Replaces the native title and subtitle. */
   readonly titleContent?: ReactNode;
+  /** iOS uses this measured width to collapse tools before they crowd a custom title. */
+  readonly titleColumnWidth?: number;
   readonly subtitle?: string | null;
   readonly actions?: ReadonlyArray<AppBarAction>;
   /**

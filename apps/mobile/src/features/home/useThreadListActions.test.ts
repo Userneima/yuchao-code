@@ -16,6 +16,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test"
 const state = vi.hoisted(() => ({
   connectedEnvironmentIds: [] as EnvironmentId[],
   pendingOrder: null as object | null,
+  prompt: vi.fn<(input: { initialValue: string; onConfirm: (title: string) => void }) => void>(),
   dropBusy: false,
   holdingRows: false,
   /** Rows a replay keeps held after the latest rows show. */
@@ -60,6 +61,7 @@ vi.mock("expo-haptics", () => ({
   ImpactFeedbackStyle: { Light: "light" },
 }));
 vi.mock("../../components/ui/Dialog", () => ({
+  prompt: state.prompt,
   alert: (title: string, _message: string, buttons?: { text: string; onPress?: () => void }[]) =>
     state.alerts.push({ title, buttons }),
   confirm: (dialog: { onConfirm: () => void; onCancel?: () => void }) => state.dialogs.push(dialog),
@@ -250,6 +252,7 @@ beforeEach(() => {
   ]);
   state.requests = [];
   state.shells = [];
+  state.prompt.mockClear();
   state.dialogs = [];
   state.alerts = [];
   state.afterRequest = undefined;
@@ -264,6 +267,38 @@ afterEach(() => {
 });
 
 describe("thread list operation permissions", () => {
+  it("does not open rename from a stale menu after access is revoked", () => {
+    state.scopes.clear();
+    useThreadListActions().renameThread(makeThread());
+    expect(state.prompt).not.toHaveBeenCalled();
+    expect(state.requests).toEqual([]);
+  });
+
+  it("rechecks access when the rename prompt is confirmed", () => {
+    const thread = makeThread();
+    useThreadListActions().renameThread(thread);
+    state.scopes.get(thread.environmentId)?.clear();
+    state.prompt.mock.calls[0]![0].onConfirm("Changed");
+    expect(state.requests).toEqual([]);
+    expect(state.alerts.at(-1)?.title).toBe("Could not rename thread");
+  });
+
+  it("prefills the live title and renames only the original thread", () => {
+    const thread = makeThread({ title: "Old" });
+    state.shells = [{ ...thread, title: "Latest" }];
+    useThreadListActions().renameThread(thread);
+    const prompt = state.prompt.mock.calls[0]![0];
+    expect(prompt.initialValue).toBe("Latest");
+    prompt.onConfirm("  New title  ");
+    expect(state.requests).toEqual([
+      {
+        action: "updateMetadata",
+        environmentId: thread.environmentId,
+        input: { threadId: thread.id, title: "New title" },
+      },
+    ]);
+  });
+
   it.each(mutationCases)("%s requires the target environment's permission", async (handler) => {
     await useThreadListActions()[handler](
       makeThread({ environmentId: otherEnvironmentId }),

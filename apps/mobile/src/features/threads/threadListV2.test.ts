@@ -74,45 +74,88 @@ describe("layoutThreadListV2RowMenuActions", () => {
   const leafIds = (items: readonly MenuAction[]): string[] =>
     items.flatMap((item) => (item.subactions ? leafIds(item.subactions) : [item.id!]));
 
-  it("keeps every action once while nesting iOS secondary actions under More", () => {
-    const full = {
-      direct: actions("new-thread-on-branch", "copy-thread", "copy-thread-id", "settle", "snooze"),
-      reorder: actions("arrange", "move-up", "move-down"),
-      pin: actions("unpin"),
-      secondary: actions("rename", "regenerate-title", "turn-into-project", "archive", "delete"),
-    };
-    const flat = layoutThreadListV2RowMenuActions({ ...full, nested: false });
-    const nested = layoutThreadListV2RowMenuActions({ ...full, nested: true });
-
-    expect(flat.map((action) => action.id)).toEqual(
-      [...full.direct, ...full.reorder, ...full.pin, ...full.secondary].map((action) => action.id),
-    );
-    expect(nested.map((action) => action.id)).toEqual([
-      "new-thread-on-branch",
-      "copy-thread",
-      "copy-thread-id",
-      "settle",
-      "snooze",
+  const full = {
+    access: "operate" as const,
+    primary: actions("settle")[0]!,
+    direct: [
+      ...actions(
+        "select",
+        "children",
+        "new-thread-on-branch",
+        "copy-thread",
+        "copy-thread-id",
+        "move-workspace",
+        "group-under",
+        "ungroup",
+      ),
+      { id: "thread-group", title: "Group", subactions: actions("thread-group:new") },
+      { id: "snooze", title: "Snooze", subactions: actions("snooze:custom") },
+    ],
+    reorder: actions("arrange", "move-up", "move-down"),
+    pin: actions("unpin"),
+    secondary: actions("rename", "regenerate-title", "turn-into-project", "archive", "delete"),
+  };
+  it("keeps rename first and all actions reachable within three levels", () => {
+    const menu = layoutThreadListV2RowMenuActions(full);
+    expect(menu.map((x) => x.id)).toEqual([
+      "rename",
       "unpin",
+      "settle",
+      "organize",
+      "copy",
       "more",
     ]);
-    expect(nested.at(-1)?.subactions?.map((action) => action.id)).toEqual([
-      "arrange-menu",
-      "rename",
+    expect(leafIds(menu).toSorted()).toEqual(
+      leafIds([
+        full.primary,
+        ...full.direct,
+        ...full.pin,
+        ...full.reorder,
+        ...full.secondary,
+      ]).toSorted(),
+    );
+    expect(menu[4]?.subactions?.map((x) => x.id)).toEqual(["copy-thread", "copy-thread-id"]);
+    expect(menu[5]?.subactions?.map((x) => x.id)).toMatchObject([
+      "snooze",
+      "children",
+      "new-thread-on-branch",
       "regenerate-title",
       "turn-into-project",
       "archive",
       "delete",
     ]);
-    expect(leafIds(nested).toSorted()).toEqual(leafIds(flat).toSorted());
-
-    // Slim rows only offer "Arrange threads…", which needs no submenu of its own.
-    const slim = layoutThreadListV2RowMenuActions({
-      ...full,
-      reorder: actions("arrange"),
-      nested: true,
-    });
-    expect(slim.at(-1)?.subactions?.[0]?.id).toBe("arrange");
+    expect(
+      menu
+        .flatMap((x) => x.subactions ?? [])
+        .flatMap((x) => x.subactions ?? [])
+        .every((x) => !x.subactions),
+    ).toBe(true);
+  });
+  it.each(["unsnooze", "unsettle", "archive"])(
+    "uses the current %s action without an empty submenu",
+    (id) => {
+      const items = layoutThreadListV2RowMenuActions({
+        ...full,
+        primary: actions(id)[0]!,
+        pin: [],
+        reorder: [],
+        direct: actions("children"),
+        secondary: actions("rename", "delete"),
+      });
+      expect(items.map((x) => x.id)).toEqual(["rename", id, "more"]);
+    },
+  );
+  it("filters before grouping for restricted sessions", () => {
+    const menu = (access: "triage" | "read") =>
+      layoutThreadListV2RowMenuActions({ ...full, access });
+    expect(leafIds(menu("triage"))).toEqual([
+      "settle",
+      "select",
+      "thread-group:new",
+      "snooze:custom",
+      "children",
+    ]);
+    expect(menu("read").map((x) => x.id)).toEqual(["thread-group", "children"]);
   });
 });
 

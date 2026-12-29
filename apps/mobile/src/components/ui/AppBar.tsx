@@ -4,8 +4,9 @@ import { Toolbar } from "./Toolbar";
 import { AppActivityIndicator } from "./AppActivityIndicator";
 import type { HeaderBarButtonMailSearchToolbarItem, SearchBarCommands } from "react-native-screens";
 import { NavigationContext, NavigationRouteContext } from "@react-navigation/native";
-import { use, useId, useLayoutEffect, useRef, useSyncExternalStore } from "react";
+import { isValidElement, use, useId, useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import { View } from "react-native";
+import { shouldGroupTitleTools } from "../../native/header-items-width";
 import { createNativeHeaderMenu } from "./nativeHeaderMenu.ios";
 import { ScreenHeaderButton } from "./ScreenHeaderButton";
 import { NativeStackScreenOptions, useScreenOptionsWriter } from "../../native/StackHeader";
@@ -114,11 +115,19 @@ export function AppBar(props: AppBarProps) {
   const trailingMenus = compactSearch ? (menus?.slice(1) ?? []) : (menus ?? []);
   // The Duo's vertical bar never overflows: items that don't fit slide under the workspace tabs,
   // and a Live Activity pushes them down further. More than one tool shares one menu there.
+  const toolCount = (props.actions?.length ?? 0) + trailingMenus.length;
+  // Reserve Back (native or custom) and the workspace compose slot in split layouts.
+  const fixedButtons =
+    Number(!listBeside || !!rootBack || !!splitBack) +
+    Number(!!sidebarToggle) +
+    Number(!!compose) +
+    Number(!!closeInspector) +
+    Number(layout.usesSplitView && usesNativeWorkspaceColumns);
   const groupTrailing =
-    usesNativeWorkspaceColumns &&
-    isDuoDevice(deviceType) &&
     props.onClose === undefined &&
-    (props.actions?.length ?? 0) + trailingMenus.length > 1;
+    ((usesNativeWorkspaceColumns && isDuoDevice(deviceType) && toolCount > 1) ||
+      (props.titleColumnWidth !== undefined &&
+        shouldGroupTitleTools(props.titleColumnWidth, fixedButtons, toolCount)));
   const actions = groupTrailing ? [] : (props.actions ?? []);
   const visibleMenus: ReadonlyArray<AppBarMenu> = groupTrailing
     ? [
@@ -136,12 +145,18 @@ export function AppBar(props: AppBarProps) {
               destructive: action.destructive,
               onPress: action.onPress,
             })),
-            ...trailingMenus.map((menu) => ({
-              id: menu.title,
-              title: menu.title,
-              icon: iosIcon(menu.icon),
-              items: menu.items,
-            })),
+            ...trailingMenus.flatMap((menu): readonly AppBarMenuItem[] =>
+              props.titleColumnWidth !== undefined && menu.icon === "ellipsis"
+                ? menu.items
+                : [
+                    {
+                      id: menu.title,
+                      title: menu.status ? [menu.title, menu.status].join(" · ") : menu.title,
+                      icon: iosIcon(menu.icon),
+                      items: menu.items,
+                    },
+                  ],
+            ),
           ],
         },
       ]
@@ -153,6 +168,7 @@ export function AppBar(props: AppBarProps) {
     !compactSearch &&
     NATIVE_MAIL_SEARCH_TOOLBAR_SUPPORTED &&
     isDuoDevice(deviceType);
+  const customTitle = isValidElement(props.titleContent) ? props.titleContent : null;
   if (props.embedded || props.sheet) return null;
   return (
     <>
@@ -167,7 +183,8 @@ export function AppBar(props: AppBarProps) {
             !(props.guardBack && props.onBack),
           ...(props.guardBack ? { gestureEnabled: false } : undefined),
           title: props.title,
-          unstable_headerSubtitle: props.subtitle || undefined,
+          headerTitle: customTitle ? () => customTitle : undefined,
+          unstable_headerSubtitle: customTitle ? undefined : props.subtitle || undefined,
           ...(props.matchSearchSurface
             ? { contentStyle: { backgroundColor: themeVariables["--color-sheet-solid"] } }
             : undefined),

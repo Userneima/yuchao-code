@@ -791,6 +791,7 @@ export function useThreadListActions(): {
     });
   };
   const renameThread = (thread: EnvironmentThreadShell) => {
+    if (!checkThreadOperationPermission(thread, m(msg("Could not rename thread")))) return;
     const commit = (title: string) => {
       const resolution = resolveThreadTitleRename({ title, originalTitle: thread.title });
       if (resolution.action === "reject-empty") {
@@ -798,6 +799,7 @@ export function useThreadListActions(): {
         return;
       }
       if (resolution.action === "noop") return;
+      if (!checkThreadOperationPermission(thread, m(msg("Could not rename thread")))) return;
       selectionHaptic();
       void updateThreadMetadata({
         environmentId: thread.environmentId,

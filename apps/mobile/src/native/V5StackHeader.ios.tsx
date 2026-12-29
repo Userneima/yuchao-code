@@ -10,7 +10,7 @@ import { KeyboardController, useKeyboardState } from "react-native-keyboard-cont
 import { isDuoDevice } from "../lib/device-type";
 import { useMobileNavigationTheme } from "../lib/useMobileNavigationTheme";
 import { useDeviceType, useNativeLayoutMetrics } from "./native-layout-metrics";
-import { HeaderItemsWidthContext } from "./header-items-width";
+import { BAR_MARGINS, BAR_BUTTON_WIDTH, HeaderItemsWidthContext } from "./header-items-width";
 import {
   SearchBar,
   Stack,
@@ -23,10 +23,6 @@ import {
   type HeaderBarButtonItemWithMenu,
   type HeaderBarButtonSearchBarPlacementItem,
 } from "react-native-screens";
-
-// UIKit's bar margins, and the width of a glass bar button.
-const BAR_MARGINS = 32;
-const BAR_BUTTON_WIDTH = 44;
 
 type HeaderItem = NonNullable<NonNullable<StackHeaderConfigProps["ios"]>["leadingItems"]>[number];
 type ToolbarItem =
