@@ -41,6 +41,8 @@ public final class T3NativeControlsModule: Module {
     View(T3SidebarTabBarView.self) {
       ViewName("SidebarTabBar")
       Events("onSelectionChange", "onCompose")
+      Prop("downloadCount") { (view: T3SidebarTabBarView, value: Int) in view.downloadCount = value }
+      Prop("downloadTitle") { (view: T3SidebarTabBarView, value: String) in view.downloadTitle = value }
       Prop("tabs") { (view: T3SidebarTabBarView, value: [String]) in view.tabs = value }
       Prop("selectedTab") { (view: T3SidebarTabBarView, value: String) in view.selectedTab = value }
       Prop("selectedColor") { (view: T3SidebarTabBarView, value: UIColor) in view.selectedColor = value }
@@ -77,6 +79,27 @@ public final class T3NativeControlsModule: Module {
         promise: promise
       )
     }.runOnQueue(.main)
+
+    AsyncFunction("openVideoRanges") { (url: URL, save: Bool) async throws -> [String: String]? in
+      try await T3VideoRanges.shared.open(url, save: save)
+    }
+    AsyncFunction("advanceVideoRanges") { (id: String) async throws -> Int in
+      try await T3VideoRanges.shared.advance(id)
+    }
+    AsyncFunction("closeVideoRanges") { (id: String) async in
+      await T3VideoRanges.shared.close(id)
+    }
+
+    AsyncFunction("prepareDownloadDirectory") { () throws -> Void in
+      let manager = FileManager.default
+      var folder = try manager.url(for: .documentDirectory, in: .userDomainMask,
+                                   appropriateFor: nil, create: true)
+        .appendingPathComponent("t3-downloads", isDirectory: true)
+      try manager.createDirectory(at: folder, withIntermediateDirectories: true)
+      var values = URLResourceValues()
+      values.isExcludedFromBackup = true
+      try folder.setResourceValues(values)
+    }
 
     AsyncFunction("presentFile") { (url: URL, title: String, sourceIdentifier: String, identifier: String, promise: Promise) in
       try self.presentFile(url: url, title: title, sourceIdentifier: sourceIdentifier,
@@ -119,6 +142,7 @@ public final class T3NativeControlsModule: Module {
     }.runOnQueue(.main)
 
     OnDestroy {
+      Task { await T3VideoRanges.shared.closeAll() }
       let presentation = self.videoPresentation
       let file = self.filePresentation
       let images = self.imageViewer

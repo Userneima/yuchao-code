@@ -70,6 +70,7 @@ import { stackedThreadToast, toastManager } from "../components/ui/toast";
 import { useClientSettings } from "./useSettings";
 import * as ThreadUndo from "@t3tools/client-runtime/state/thread-undo";
 import { showThreadUndoNotice } from "./showThreadUndoNotice";
+import { useLegacyThreadGroupMove } from "./useLegacyThreadGroupMove";
 import { useAtomCommand } from "../state/use-atom-command";
 import { threadTriagePermitted, useOrchestrationCommand } from "../state/use-orchestration-command";
 import { useAtomQueryRunner } from "../state/use-atom-query-runner";
@@ -392,6 +393,7 @@ export function useThreadActions() {
   const createProjectFromThread = useAtomCommand(projectEnvironment.createFromThread, {
     reportFailure: false,
   });
+  const beginGroupMove = useLegacyThreadGroupMove();
   const moveThreadToProject = useAtomCommand(projectEnvironment.moveThread, {
     reportFailure: false,
   });
@@ -1182,18 +1184,28 @@ export function useThreadActions() {
     setThreadParent,
     markThreadUnread,
     setThreadAutoSettle,
-    turnThreadIntoProject: (target: ScopedThreadRef) =>
-      createProjectFromThread({
+    turnThreadIntoProject: async (target: ScopedThreadRef) => {
+      const detach = beginGroupMove(target);
+      const result = await createProjectFromThread({
         environmentId: target.environmentId,
         input: { threadId: target.threadId },
-      }),
+      });
+      if (result._tag === "Success") detach?.(result.value.projectId);
+      return result;
+    },
     moveThreadToProject: async (target: ScopedThreadRef, projectId: ProjectId) => {
       const sourceProjectId = readThreadShell(target)?.projectId;
       const action = ThreadUndo.begin("move", scopedThreadKey(target));
-      const result = await moveThreadToProject({
-        environmentId: target.environmentId,
-        input: { threadId: target.threadId, projectId },
-      });
+      const move = async (from: ProjectId | undefined, to: ProjectId) => {
+        const detach = beginGroupMove(target, from);
+        const result = await moveThreadToProject({
+          environmentId: target.environmentId,
+          input: { threadId: target.threadId, projectId: to },
+        });
+        if (result._tag === "Success") detach?.(to);
+        return result;
+      };
+      const result = await move(sourceProjectId, projectId);
       if (result._tag !== "Success" || sourceProjectId === undefined) {
         action.finish();
         return result;
@@ -1201,11 +1213,7 @@ export function useThreadActions() {
       showThreadUndoNotice({
         action: "Moved",
         claim: action,
-        undo: () =>
-          moveThreadToProject({
-            environmentId: target.environmentId,
-            input: { threadId: target.threadId, projectId: sourceProjectId },
-          }),
+        undo: () => move(projectId, sourceProjectId),
         failureTitle: m(msg("Failed to undo move")),
       });
       return result;

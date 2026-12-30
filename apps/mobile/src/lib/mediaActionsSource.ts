@@ -27,3 +27,20 @@ export type MediaActionsSource = {
       readonly resource: AssetResource;
     }
 );
+
+export function videoSaveKey(source: MediaActionsSource): string {
+  if ("resource" in source) {
+    const { resource, environmentId } = source;
+    if (resource._tag === "attachment")
+      return JSON.stringify([environmentId, "attachment", resource.attachmentId]);
+    if ("path" in resource && "disposition" in resource) {
+      return JSON.stringify([
+        environmentId,
+        source.threadId,
+        { ...resource, disposition: undefined },
+      ]);
+    }
+    return JSON.stringify([environmentId, source.threadId, resource]);
+  }
+  return JSON.stringify(["uri", "uri" in source ? source.uri : source.attachment.fileUri]);
+}

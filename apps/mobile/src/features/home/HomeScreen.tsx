@@ -855,7 +855,7 @@ export function HomeScreen(props: HomeScreenProps) {
         onSetThreadAutoSettle={handleSetThreadAutoSettle}
         onMoveThread={handleMoveThread}
         namedThreadGroups={threadGroups}
-        canAddToNamedThreadGroup={threadListV2Layout.activeThreadKeys?.has(threadKey) === true}
+        activeThreadKeys={threadListV2Layout.activeThreadKeys}
         onEditNamedThreadGroups={
           canEditThreadGroupEnvironment(thread.environmentId) ? editThreadGroups : undefined
         }

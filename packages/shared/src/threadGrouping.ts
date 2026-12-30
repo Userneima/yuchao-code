@@ -54,6 +54,8 @@ export function arrangeGroupedThreads<T>(input: {
 }
 
 export interface NamedThreadGroup {
+  /** Absent only on older clients or before the membership has been resolved. */
+  readonly projectId?: string;
   readonly id: string;
   readonly name: string;
   /** Scoped thread keys (`environmentId:threadId`), each in at most one group. */
@@ -63,11 +65,17 @@ export interface NamedThreadGroup {
 export type NamedThreadGroupEdit =
   | {
       readonly type: "create";
+      readonly projectId?: string | undefined;
       readonly id: string;
       readonly name: string;
       readonly threadKeys: readonly string[];
     }
-  | { readonly type: "add"; readonly id: string; readonly threadKeys: readonly string[] }
+  | {
+      readonly type: "add";
+      readonly projectId?: string | undefined;
+      readonly id: string;
+      readonly threadKeys: readonly string[];
+    }
   | { readonly type: "remove-threads"; readonly threadKeys: readonly string[] }
   | { readonly type: "rename"; readonly id: string; readonly name: string }
   | { readonly type: "delete"; readonly id: string };
@@ -103,7 +111,7 @@ export function sanitizeNamedThreadGroups(value: unknown): NamedThreadGroup[] {
   const result: NamedThreadGroup[] = [];
   for (const entry of value) {
     if (!entry || typeof entry !== "object") continue;
-    const { id, name, threadKeys } = entry as Record<string, unknown>;
+    const { id, name, threadKeys, projectId } = entry as Record<string, unknown>;
     if (typeof id !== "string" || typeof name !== "string") continue;
     const trimmedId = id.trim();
     const trimmedName = name.trim();
@@ -112,7 +120,12 @@ export function sanitizeNamedThreadGroups(value: unknown): NamedThreadGroup[] {
     if (keys.length === 0) continue;
     claimedIds.add(trimmedId);
     for (const key of keys) claimedThreads.add(key);
-    result.push({ id: trimmedId, name: trimmedName, threadKeys: keys });
+    result.push({
+      id: trimmedId,
+      name: trimmedName,
+      threadKeys: keys,
+      ...(typeof projectId === "string" && projectId.trim() ? { projectId: projectId.trim() } : {}),
+    });
   }
   return result;
 }
@@ -125,7 +138,12 @@ export function sameNamedThreadGroups(
   for (let i = 0; i < left.length; i += 1) {
     const a = left[i]!;
     const b = right[i]!;
-    if (a.id !== b.id || a.name !== b.name || a.threadKeys.length !== b.threadKeys.length) {
+    if (
+      a.id !== b.id ||
+      a.projectId !== b.projectId ||
+      a.name !== b.name ||
+      a.threadKeys.length !== b.threadKeys.length
+    ) {
       return false;
     }
     for (let j = 0; j < a.threadKeys.length; j += 1) {
@@ -207,6 +225,65 @@ export function replaceEnvironmentNamedThreadGroups(
   ]);
 }
 
+/** Unknown membership is not evidence of deletion. Only the authoritative snapshot
+ * can mark a key null. Do not split legacy groups on a partially loaded client. */
+export function reconcileNamedThreadGroups(
+  groups: readonly NamedThreadGroup[],
+  projectByKey: ReadonlyMap<string, string | null>,
+): NamedThreadGroup[] {
+  const ids = new Set(groups.map((g) => g.id));
+  const result: NamedThreadGroup[] = [];
+  for (const group of groups) {
+    const keys = group.threadKeys.filter((key) => {
+      const owner = projectByKey.get(key);
+      return (
+        owner === undefined || (owner !== null && (!group.projectId || owner === group.projectId))
+      );
+    });
+    if (!keys.length) continue;
+    if (group.projectId || keys.some((k) => !projectByKey.has(k))) {
+      result.push(keys.length === group.threadKeys.length ? group : { ...group, threadKeys: keys });
+      continue;
+    }
+    const buckets = new Map<string, string[]>();
+    for (const key of keys) {
+      const project = projectByKey.get(key);
+      if (!project) continue;
+      const members = buckets.get(project) ?? [];
+      members.push(key);
+      buckets.set(project, members);
+    }
+    let first = true;
+    for (const [projectId, threadKeys] of buckets) {
+      let id = group.id;
+      if (!first) {
+        const base = group.id + ":" + projectId;
+        id = base;
+        let suffix = 1;
+        while (ids.has(id)) id = base + ":" + suffix++;
+        ids.add(id);
+      }
+      first = false;
+      result.push({ ...group, id, projectId, threadKeys });
+    }
+  }
+  return result;
+}
+
+export function selectableNamedThreadGroups(
+  groups: readonly NamedThreadGroup[],
+  environmentId: string,
+  projectId: string,
+  activeKeys: ReadonlySet<string>,
+): NamedThreadGroup[] {
+  return groups.filter(
+    (group) =>
+      group.projectId === projectId &&
+      threadGroupEnvironmentId(group) === environmentId &&
+      group.threadKeys.some((k) => activeKeys.has(k)),
+  );
+}
+
 export function namedThreadGroupForKey(
   groups: readonly NamedThreadGroup[],
   threadKey: string,
@@ -246,12 +323,18 @@ export function editNamedThreadGroups(
             : { ...group, threadKeys: remaining };
         })
         .filter((group) => group.threadKeys.length > 0);
-      next.push({ id, name, threadKeys: keys });
+      next.push({
+        id,
+        name,
+        threadKeys: keys,
+        ...(edit.projectId ? { projectId: edit.projectId } : {}),
+      });
       return next;
     }
     case "add": {
       const targetGroup = groups.find((group) => group.id === edit.id);
-      if (!targetGroup) return [...groups];
+      if (!targetGroup || (edit.projectId && targetGroup.projectId !== edit.projectId))
+        return [...groups];
       const targetEnvId = threadGroupEnvironmentId(targetGroup);
       const keys = uniqueNonEmptyStrings(edit.threadKeys).filter(
         (key) => targetEnvId === null || threadKeyEnvironmentId(key) === targetEnvId,

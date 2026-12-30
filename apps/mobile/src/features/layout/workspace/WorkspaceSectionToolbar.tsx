@@ -1,3 +1,7 @@
+import { useActiveDownloadCount } from "../../../state/videoSaves";
+import { Pressable } from "react-native";
+import { SymbolView } from "../../../components/ui/AppSymbol";
+import { AppText } from "../../../components/ui/AppText";
 import { useGT, useMessages } from "gt-react-native";
 import { useActiveNewTask } from "../../../state/active-new-task";
 import { selectedNavigationTab, visibleNavigationTabs } from "./navigation-tab-order";
@@ -17,9 +21,10 @@ import { useWorkspaceCompose } from "./useWorkspaceCompose";
 const PULL_REQUEST_ICON = require("../../../../assets/icons/pull-request.png");
 const ISSUE_ICON = require("../../../../assets/icons/issue.png");
 
-export function WorkspaceTabToolbarButtons() {
+export function WorkspaceTabToolbar({ showSearch = false }: { readonly showSearch?: boolean }) {
   const gt = useGT();
   const m = useMessages();
+  const downloadCount = useActiveDownloadCount();
   const order = useNavigationTabOrder();
   const hidden = useHiddenNavigationTabs();
   const workspace = useWorkspaceTabs()!;
@@ -32,23 +37,47 @@ export function WorkspaceTabToolbarButtons() {
   );
   const selectedTint = useControlTheme().colors["--color-primary"];
   return (
-    <>
-      {visibleNavigationTabs(order, hidden).map((tab) => (
-        <Toolbar.Button
-          key={tab}
-          identifier={`workspace-tab-${tab}`}
-          accessibilityLabel={m(WORKSPACE_TAB_LABELS[tab])}
-          icon={
-            tab === "pullRequests"
-              ? { type: "image", source: PULL_REQUEST_ICON, tinted: true }
-              : tab === "issues"
-                ? { type: "image", source: ISSUE_ICON, tinted: true }
-                : NAVIGATION_TAB_ICONS[tab]
-          }
-          tintColor={selected === tab ? selectedTint : undefined}
-          onPress={() => selectTab(tab)}
-        />
-      ))}
+    <Toolbar placement="bottom">
+      {visibleNavigationTabs(order, hidden).map((tab) =>
+        tab === "downloads" && downloadCount > 0 ? (
+          <Toolbar.Custom key={tab}>
+            <Pressable
+              className="size-11 items-center justify-center"
+              accessibilityRole="button"
+              accessibilityLabel={`${m(WORKSPACE_TAB_LABELS[tab])}, ${downloadCount}`}
+              accessibilityState={{ selected: selected === tab }}
+              onPress={() => selectTab(tab)}
+            >
+              <SymbolView
+                name={NAVIGATION_TAB_ICONS[tab]}
+                size={22}
+                tintColor={selected === tab ? selectedTint : undefined}
+              />
+              <AppText
+                className="absolute right-0 top-0 min-w-4 rounded-full bg-red-500 px-1 text-center text-xs text-white"
+                numberOfLines={1}
+              >
+                {downloadCount}
+              </AppText>
+            </Pressable>
+          </Toolbar.Custom>
+        ) : (
+          <Toolbar.Button
+            key={tab}
+            identifier={`workspace-tab-${tab}`}
+            accessibilityLabel={m(WORKSPACE_TAB_LABELS[tab])}
+            icon={
+              tab === "pullRequests"
+                ? { type: "image", source: PULL_REQUEST_ICON, tinted: true }
+                : tab === "issues"
+                  ? { type: "image", source: ISSUE_ICON, tinted: true }
+                  : NAVIGATION_TAB_ICONS[tab]
+            }
+            tintColor={selected === tab ? selectedTint : undefined}
+            onPress={() => selectTab(tab)}
+          />
+        ),
+      )}
       <Toolbar.Button
         identifier="workspace-tab-settings"
         accessibilityLabel={gt`Settings`}
@@ -56,7 +85,8 @@ export function WorkspaceTabToolbarButtons() {
         tintColor={selected === "settings" ? selectedTint : undefined}
         onPress={() => selectTab("settings")}
       />
-    </>
+      {showSearch ? <Toolbar.SearchBarSlot /> : null}
+    </Toolbar>
   );
 }
 
@@ -90,11 +120,7 @@ export function WorkspaceSectionToolbar({
           />
         </Toolbar>
       ) : null}
-      {sidebarTabs === "toolbar" ? (
-        <Toolbar placement="bottom">
-          <WorkspaceTabToolbarButtons />
-        </Toolbar>
-      ) : null}
+      {sidebarTabs === "toolbar" ? <WorkspaceTabToolbar /> : null}
     </>
   );
 }

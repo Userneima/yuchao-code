@@ -334,7 +334,11 @@ import { htmlRenderRowHeight, ThreadHtmlRender } from "./HtmlRenderWebView";
 import { ThreadMcpApp } from "./McpAppWebView";
 import { assetEnvironment, useAssetUrl, useRefreshAssetUrl } from "../../state/assets";
 import { useAtomQueryRunner } from "../../state/use-atom-query-runner";
-import { readEnvironmentScope, usePreparedConnection } from "../../state/session";
+import {
+  readEnvironmentScope,
+  useEnvironmentScope,
+  usePreparedConnection,
+} from "../../state/session";
 import { environmentProjects, projectEnvironment } from "../../state/projects";
 import {
   agentWorkingDirectories,
@@ -380,6 +384,7 @@ import { waitForThreadShell, watchShownPage } from "./threadForkNavigation";
 import { resolveUserMessageIntentBadge } from "./userMessageIntentBadge";
 import { fileChipClipboardPath, fileChipMenu, resolveFileChipTarget } from "./fileChipMenu";
 import { mediaLibraryKind } from "../../lib/saveToMediaLibrary";
+import { startDownload } from "../../state/downloads";
 import { useFileChipShare } from "./useFileChipShare";
 import { useOpenLinkedThread } from "./useOpenLinkedThread";
 import { useOpenThreadLink } from "./useOpenThreadLink";
@@ -828,11 +833,11 @@ function isMediaAttachment(attachment: ChatAttachment): boolean {
 }
 
 function MessageAttachmentFile(props: {
+  readonly threadId: ThreadId;
   readonly environmentId: EnvironmentId;
   readonly attachment: ChatFileAttachment;
   readonly onPressPreview: (source: FilePreviewSource) => void;
   readonly onPlaybackStart: () => void;
-  readonly standaloneFile?: boolean;
   readonly available?: boolean;
 }) {
   const gt = useGT();
@@ -840,7 +845,6 @@ function MessageAttachmentFile(props: {
   const locale = useFormattingLocale();
   const sourceIdentifier = useId();
   const navigation = useNavigation();
-  const { selectedThread } = useThreadSelection();
   const createAssetUrl = useAtomQueryRunner(assetEnvironment.createUrl, {
     refresh: true,
     reportFailure: false,
@@ -920,6 +924,22 @@ function MessageAttachmentFile(props: {
     })();
   };
 
+  const disabled = props.available === false || opening || httpBaseUrl === null;
+  const download = () => {
+    if (disabled) return;
+    startDownload({
+      environmentId: props.environmentId,
+      threadId: props.threadId,
+      name: attachment.name,
+      mimeType: attachment.mimeType,
+      resource: {
+        _tag: "attachment",
+        attachmentId: attachment.id,
+        fileName: attachment.name,
+        mimeType: attachment.mimeType,
+      },
+    });
+  };
   const openAttachment = () =>
     isPdf
       ? props.onPressPreview({
@@ -936,7 +956,7 @@ function MessageAttachmentFile(props: {
         })
       : navigation.navigate("ThreadAttachment", {
           environmentId: String(props.environmentId),
-          ...(selectedThread ? { threadId: String(selectedThread.id) } : {}),
+          threadId: String(props.threadId),
           attachmentId: attachment.id,
           name: attachment.name,
           mimeType: attachment.mimeType,
@@ -963,6 +983,7 @@ function MessageAttachmentFile(props: {
           }}
           sizeBytes={attachment.sizeBytes}
           onOpen={openAttachment}
+          onDownload={disabled ? undefined : download}
           onPlaybackStart={props.onPlaybackStart}
           onLongPress={() => shareFile(sourceIdentifier)}
         />
@@ -974,14 +995,18 @@ function MessageAttachmentFile(props: {
     return (
       <View className="my-1" style={{ width: 224, maxWidth: "100%" }}>
         <ThreadMarkdownVideo
-          source={attachmentVideoPreviewSource(props.environmentId, attachment, sourceIdentifier)}
+          source={attachmentVideoPreviewSource(
+            props.environmentId,
+            attachment,
+            sourceIdentifier,
+            props.threadId,
+          )}
           onPlaybackStart={props.onPlaybackStart}
         />
       </View>
     );
   }
 
-  const disabled = props.available === false || opening || httpBaseUrl === null;
   return (
     <PresentationSource
       identifier={sourceIdentifier}
@@ -1021,18 +1046,16 @@ function MessageAttachmentFile(props: {
             type="monochrome"
           />
         </Pressable>
-        {props.standaloneFile ? (
-          <Pressable
-            accessibilityRole="button"
-            accessibilityLabel={gt`Download ${{ name: attachment.name }}`}
-            accessibilityState={{ disabled, busy: opening }}
-            disabled={disabled}
-            className="mr-1 min-h-11 w-11 items-center justify-center rounded-lg active:bg-subtle disabled:opacity-40"
-            onPress={() => shareFile(sourceIdentifier)}
-          >
-            <SymbolView name="arrow.down" size={16} tintColorClassName="accent-foreground-muted" />
-          </Pressable>
-        ) : null}
+        <Pressable
+          accessibilityRole="button"
+          accessibilityLabel={gt`Download ${{ name: attachment.name }}`}
+          accessibilityState={{ disabled, busy: opening }}
+          disabled={disabled}
+          className="mr-1 min-h-11 w-11 items-center justify-center rounded-lg active:bg-subtle disabled:opacity-40"
+          onPress={download}
+        >
+          <SymbolView name="arrow.down" size={16} tintColorClassName="accent-foreground-muted" />
+        </Pressable>
       </View>
     </PresentationSource>
   );
@@ -1041,6 +1064,7 @@ function MessageAttachmentFile(props: {
 const handoffProps = (handoff: SentImageHandoff | undefined) => (handoff ? { handoff } : {});
 
 function UserMessageMedia(props: {
+  readonly threadId: ThreadId;
   readonly messageId: string;
   readonly attachments: ReadonlyArray<ChatAttachment>;
   readonly pendingAttachments: QueuedThreadMessage["attachments"];
@@ -1081,6 +1105,7 @@ function UserMessageMedia(props: {
             />
           ) : !image ? (
             <UserMessageVideo
+              threadId={props.threadId}
               environmentId={props.environmentId}
               messageId={props.messageId}
               index={index}
@@ -1117,6 +1142,7 @@ function UserMessageMedia(props: {
         />
       ) : isFileAttachment(attachment) ? (
         <UserMessageVideo
+          threadId={props.threadId}
           environmentId={props.environmentId}
           messageId={props.messageId}
           index={index}
@@ -1220,6 +1246,7 @@ function PendingMessageImage(props: {
  * the poster on screen instead of remounting to black and extracting a frame again.
  */
 function UserMessageVideo(props: {
+  readonly threadId: ThreadId;
   readonly environmentId: EnvironmentId;
   readonly messageId: string;
   readonly index: number;
@@ -1245,7 +1272,12 @@ function UserMessageVideo(props: {
           },
         }
       : props.uploaded !== null
-        ? attachmentVideoPreviewSource(props.environmentId, props.uploaded, sourceIdentifier)
+        ? attachmentVideoPreviewSource(
+            props.environmentId,
+            props.uploaded,
+            sourceIdentifier,
+            props.threadId,
+          )
         : null;
   // Each copy of a message reopens its local file; keep the last source while the next one loads.
   const [shown, setShown] = useState(current);
@@ -1279,6 +1311,7 @@ function UserMessageVideo(props: {
 
 /** A message's files as its bubble shows them; a guest's waiting message uses it too. */
 function MessageAttachmentList(props: {
+  readonly threadId: ThreadId;
   readonly attachments: ReadonlyArray<ChatAttachment>;
   readonly environmentId: EnvironmentId;
   readonly onPressPreview: (source: FilePreviewSource) => void;
@@ -1297,6 +1330,7 @@ function MessageAttachmentList(props: {
       />
     ) : isFileAttachment(attachment) ? (
       <MessageAttachmentFile
+        threadId={props.threadId}
         key={attachment.id}
         environmentId={props.environmentId}
         attachment={attachment}
@@ -2226,6 +2260,7 @@ function renderFeedEntry(
         bubbleMaxWidth={props.duoColumns ? "85%" : props.userBubbleMaxWidth}
         renderAttachments={(attachments) => (
           <MessageAttachmentList
+            threadId={props.threadId}
             attachments={attachments}
             environmentId={props.environmentId}
             onPressPreview={props.onPressPreview}
@@ -2632,6 +2667,7 @@ function renderFeedEntry(
               style={{ width: props.duoColumns ? "85%" : props.userBubbleMaxWidth }}
             >
               <UserMessageMedia
+                threadId={props.threadId}
                 messageId={message.id}
                 attachments={mediaAttachments}
                 pendingAttachments={pendingMedia}
@@ -2653,6 +2689,7 @@ function renderFeedEntry(
                 );
                 return (
                   <MessageAttachmentFile
+                    threadId={props.threadId}
                     key={file.id}
                     environmentId={props.environmentId}
                     attachment={
@@ -2665,7 +2702,6 @@ function renderFeedEntry(
                     }
                     onPressPreview={props.onPressPreview}
                     onPlaybackStart={props.onPlaybackStart}
-                    standaloneFile
                   />
                 );
               })}
@@ -2764,6 +2800,7 @@ function renderFeedEntry(
                           />
                         ) : isFileAttachment(attachment) ? (
                           <MessageAttachmentFile
+                            threadId={props.threadId}
                             key={attachment.id}
                             environmentId={props.environmentId}
                             attachment={attachment}
@@ -2924,6 +2961,7 @@ function renderFeedEntry(
           </MarkdownImageAvailableWidthContext>
         ) : null}
         <MessageAttachmentList
+          threadId={props.threadId}
           attachments={attachments}
           environmentId={props.environmentId}
           onPressPreview={props.onPressPreview}
@@ -3130,6 +3168,7 @@ function UserMessageContent(props: UserMessageContentProps) {
         <ComposerContextSheet
           label={selected.label}
           environmentId={props.environmentId}
+          threadId={selectedThread?.id}
           records={props.context?.records}
           record={props.context?.records.find((record) => record.contextId === selected.contextId)}
           onClose={() => setSelected(null)}
@@ -3536,6 +3575,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
       setSavedToPhotos(false);
     }, 2_000);
   };
+  const canReadHostFiles = useEnvironmentScope(props.environmentId, AuthFilesystemReadScope);
   const fileShareSourceIdentifier = useId();
   const shareFileChip = useFileChipShare(
     props.environmentId,
@@ -3867,7 +3907,7 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
         };
       }
       const target = resolveFileChipTarget(href, props.workspaceRoot);
-      return target ? fileChipMenu(target, m, mediaLibraryKind) : undefined;
+      return target ? fileChipMenu(target, m, mediaLibraryKind, canReadHostFiles) : undefined;
     },
     onFileContextMenuAction: (href, actionId, reply) => {
       const skill = enrichedSkillReference(href, props.skills);
@@ -3945,8 +3985,9 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
         case "open-file":
           onMarkdownLinkPress(href, false, reply);
           return;
+        case "download":
         case "save-to-library":
-          shareFileChip(target, "save-to-library");
+          shareFileChip(target, actionId);
           return;
         case "save":
           shareFileChip(target);
@@ -3971,11 +4012,13 @@ export const ThreadFeed = memo(function ThreadFeed(props: ThreadFeedProps) {
       );
     }
     if (media?.kind === "audio") {
+      const source = media.source.actionsSource;
       return (
         <ThreadInlineFilePreview
           key={image.href}
           source={media.source}
           onOpen={() => onMarkdownLinkPress(image.href, true)}
+          onDownload={source ? () => startDownload(source) : undefined}
           onPlaybackStart={onInlinePlaybackStart}
         />
       );

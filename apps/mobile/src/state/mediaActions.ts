@@ -1,3 +1,5 @@
+import { cachedVideoForSave } from "../lib/videoRanges";
+import { beginDownload } from "./downloadHistory";
 import { runVideoSave, useVideoSave, videoSaveKey } from "./videoSaves";
 import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
@@ -54,7 +56,7 @@ function allowsHostMedia(session: SessionGrantInput | null) {
   return session === null || sessionGrantsScope(session, AuthFilesystemReadScope);
 }
 
-function canReadHostMedia(environmentId: EnvironmentId | null): boolean {
+export function canReadHostMedia(environmentId: EnvironmentId | null): boolean {
   if (environmentId === null) return true;
   const result = appAtomRegistry.get(environmentSession.sessionStateAtom(environmentId));
   return result._tag !== "Failure" && allowsHostMedia(AsyncResult.getOrElse(result, () => null));
@@ -74,7 +76,9 @@ export function useMediaActions(
   const hostEnvironmentId =
     source &&
     "resource" in source &&
-    (source.resource._tag === "workspace-file" || source.resource._tag === "media-file")
+    (source.resource._tag === "workspace-file" ||
+      source.resource._tag === "media-file" ||
+      source.resource._tag === "draft-workspace-file")
       ? source.environmentId
       : null;
   const fileSession = useEnvironmentQuery(
@@ -188,6 +192,10 @@ export function useMediaActions(
     const uri = await hostUri(source, signal);
     if (uri === null) return null;
     if (/^(file|content):/i.test(uri)) return { uri, dispose: () => {} };
+    if (onProgress) {
+      const file = await cachedVideoForSave(uri, signal, onProgress);
+      if (file || signal.aborted) return file;
+    }
     return downloadAttachmentForPreview({
       url: uri,
       attachment: { name: source.name, mimeType: source.mimeType },
@@ -231,6 +239,7 @@ export function useMediaActions(
           if (options?.videoMenuOnly) Dialog.alert(title, reason ?? m(msg("Try again.")));
           return reason ?? title;
         },
+        beginDownload(source, true),
       );
     }
     return run("save-to-library", async (source, signal) => {

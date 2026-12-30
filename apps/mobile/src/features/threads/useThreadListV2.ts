@@ -416,7 +416,6 @@ export function useThreadListV2(input: {
       items: layout.items,
       pendingTasks,
       projectFolders: layout.projectFolders,
-      crossFolderThreadGroups: layout.crossFolderThreadGroups,
       folderThreadGroupBlocks: layout.folderThreadGroupBlocks,
       flatActiveThreadGroupBlocks: layout.flatActiveThreadGroupBlocks,
       namedGroups:

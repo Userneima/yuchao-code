@@ -26,6 +26,7 @@ import * as Schema from "effect/Schema";
 import { videoMimeType } from "@t3tools/shared/video";
 import {
   filePreviewKind,
+  hostPreviewMimeTypeFromExtension,
   isWorkspaceBrowserPreviewPath,
   isWorkspaceImagePreviewPath,
   mediaMimeTypeFromExtension,
@@ -45,6 +46,7 @@ import { copyTextWithHaptic } from "../../lib/copyTextWithHaptic";
 import { tryOpenExternalUrl } from "../../lib/openExternalUrl";
 import { useUniwindTheme } from "../../lib/useUniwindTheme";
 import type { MediaVideoPreviewSource } from "../../lib/videoPreviewSource";
+import { startDownload } from "../../state/downloads";
 import { useMediaActions } from "../../state/mediaActions";
 import { type MediaActionsSource } from "../../lib/mediaActionsSource";
 import { useThreadSelection } from "../../state/use-thread-selection";
@@ -781,15 +783,16 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
   // which covers GBK/GB18030; mobile never saves, so the decoded text cannot rewrite the file.
   const needsDecodedText =
     isProjectReadFileError(fileQuery.failure) && fileQuery.failure.failure === "binary_file";
-  const decodedTextResource = useMemo<AssetResource | null>(() => {
-    if (!needsDecodedText || targetPath === null || relativePath === null) return null;
+  const downloadResource = useMemo<AssetResource | null>(() => {
+    if (targetPath === null || relativePath === null) return null;
     if (threadId !== null) {
       return { _tag: "media-file", threadId, path: targetPath, disposition: "attachment" };
     }
     return cwd === null
       ? null
       : { _tag: "draft-workspace-file", cwd, path: relativePath, disposition: "attachment" };
-  }, [needsDecodedText, targetPath, relativePath, threadId, cwd]);
+  }, [targetPath, relativePath, threadId, cwd]);
+  const decodedTextResource = needsDecodedText ? downloadResource : null;
   const decodedTextUrlResult = useFreshAssetUrl(environmentId, decodedTextResource, 0);
   const decodedTextUrl =
     AsyncResult.isSuccess(decodedTextUrlResult) && !decodedTextUrlResult.waiting
@@ -963,6 +966,29 @@ export function ThreadFileScreen(props: ThreadFileRouteScreenProps) {
             icon: "character.cursor.ibeam",
             inline: false,
             onPress: () => setTextSelectionPath(selectingText ? null : relativePath),
+          } as const)
+        : null,
+      environmentId &&
+      downloadResource &&
+      canReadFiles &&
+      directoryPath === null &&
+      !mediaActions.actions.some(({ id }) => id === "save-to-library")
+        ? ({
+            id: "download",
+            title: gt`Download`,
+            icon: "tray.and.arrow.down",
+            inline: false,
+            onPress: () =>
+              startDownload({
+                environmentId,
+                ...(threadId ? { threadId } : {}),
+                resource: downloadResource,
+                name: basename(relativePath),
+                mimeType:
+                  hostPreviewMimeTypeFromExtension(
+                    relativePath.slice(relativePath.lastIndexOf(".")),
+                  ) ?? "application/octet-stream",
+              }),
           } as const)
         : null,
       ...(mediaSource

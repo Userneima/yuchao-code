@@ -3,8 +3,6 @@ import { scopedThreadKey, scopeThreadRef } from "@t3tools/client-runtime/environ
 import type { ContextMenuSource } from "@t3tools/contracts";
 import {
   namedThreadGroupForKey,
-  singleEnvironmentIdForThreadKeys,
-  threadGroupEnvironmentId,
   threadKeyEnvironmentId,
   type NamedThreadGroup,
 } from "@t3tools/shared/threadGrouping";
@@ -137,7 +135,7 @@ export const SidebarThreadGroupHeader = memo(function SidebarThreadGroupHeader(p
 });
 
 export type ThreadGroupNameRequest =
-  | { readonly kind: "create"; readonly threadKeys: readonly string[] }
+  | { readonly kind: "create"; readonly projectId: string; readonly threadKeys: readonly string[] }
   | { readonly kind: "rename"; readonly groupId: string; readonly name: string };
 
 export function SidebarThreadGroupNameDialog(props: {
@@ -211,6 +209,7 @@ export function SidebarThreadGroupNameDialog(props: {
 export function SidebarThreadSelectionBar(props: {
   sectionByThreadKey: ReadonlyMap<string, SidebarSection>;
   threadGroups: readonly NamedThreadGroup[];
+  targets: (keys: readonly string[]) => { groups: readonly NamedThreadGroup[] } | null;
   canEditEnvironment?: (envId: string | null) => boolean;
   onRequestCreateGroup: (threadKeys: readonly string[]) => void;
   onAddToGroup: (groupId: string, threadKeys: readonly string[]) => void;
@@ -225,18 +224,12 @@ export function SidebarThreadSelectionBar(props: {
   const count = selectedKeys.length;
   if (count === 0) return null;
 
-  const activeSelectedKeys = selectedKeys.filter(
-    (key) => props.sectionByThreadKey.get(key) === "active",
-  );
   const groupedSelectedKeys = selectedKeys.filter(
     (key) => namedThreadGroupForKey(props.threadGroups, key) !== undefined,
   );
-  const selectedEnvId = singleEnvironmentIdForThreadKeys(activeSelectedKeys);
-  const canCreateOrAdd =
-    selectedEnvId !== null && (props.canEditEnvironment?.(selectedEnvId) ?? true);
-  const eligibleGroups = canCreateOrAdd
-    ? props.threadGroups.filter((group) => threadGroupEnvironmentId(group) === selectedEnvId)
-    : [];
+  const selection = props.targets(selectedKeys);
+  const canCreateOrAdd = selection !== null;
+  const eligibleGroups = selection?.groups ?? [];
   const removableSelectedKeys = groupedSelectedKeys.filter(
     (key) => props.canEditEnvironment?.(threadKeyEnvironmentId(key)) ?? true,
   );
@@ -260,7 +253,7 @@ export function SidebarThreadSelectionBar(props: {
         <Button
           size="xs"
           variant="outline"
-          onClick={() => props.onRequestCreateGroup(activeSelectedKeys)}
+          onClick={() => props.onRequestCreateGroup(selectedKeys)}
         >
           <LayersIcon aria-hidden />
           <T>Set group…</T>
@@ -273,7 +266,7 @@ export function SidebarThreadSelectionBar(props: {
           </MenuTrigger>
           <MenuPopup align="end" side="top">
             {canCreateOrAdd ? (
-              <MenuItem onClick={() => props.onRequestCreateGroup(activeSelectedKeys)}>
+              <MenuItem onClick={() => props.onRequestCreateGroup(selectedKeys)}>
                 <MenuItemLabel>
                   <T>New group…</T>
                 </MenuItemLabel>
@@ -285,7 +278,7 @@ export function SidebarThreadSelectionBar(props: {
                 {eligibleGroups.map((group) => (
                   <MenuItem
                     key={group.id}
-                    onClick={() => props.onAddToGroup(group.id, activeSelectedKeys)}
+                    onClick={() => props.onAddToGroup(group.id, selectedKeys)}
                   >
                     <MenuItemLabel>{group.name}</MenuItemLabel>
                   </MenuItem>

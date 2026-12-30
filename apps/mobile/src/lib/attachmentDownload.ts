@@ -28,7 +28,7 @@ const EXTENSION_BY_MIME_TYPE: Readonly<Record<string, string>> = {
   "application/pdf": ".pdf",
 };
 
-function downloadFileName(name: string, mimeType?: string): string {
+export function downloadFileName(name: string, mimeType?: string): string {
   const basename = name.split(/[\\/]/).at(-1) ?? "";
   const sanitized = Array.from(basename, (character) => {
     const codePoint = character.codePointAt(0)!;
@@ -186,6 +186,32 @@ export function nativeViewerErrorMessage(cause: unknown): string {
   return /ActivityNotFound|cannot be previewed/i.test(text)
     ? m(msg("No app on this device can show this format. Save or share it to open it elsewhere."))
     : m(msg("The file could not be opened. Check the connection and try again."));
+}
+
+/** App-owned downloads remain on disk after handoff. Do not duplicate them in the preview cache. */
+export async function handoffDownloadedFile(
+  uri: string,
+  attachment: AttachmentFileMetadata,
+  action: "share" | "quick-look" | "view",
+) {
+  const mimeType = attachment.mimeType.split(";", 1)[0]?.trim() || "application/octet-stream";
+  const end = beginForegroundHandoff();
+  try {
+    if (action === "share") {
+      const sharing = await availableSharing(new AbortController().signal);
+      await sharing?.shareAsync(uri, { mimeType, dialogTitle: attachment.name });
+      return;
+    }
+    const { requireNativeModule } = await import("expo");
+    const controls = requireNativeModule<{
+      presentFile(uri: string, title: string, source: string, id: string): Promise<void>;
+      openFile(uri: string, mimeType: string): Promise<void>;
+    }>("T3NativeControls");
+    if (action === "quick-look") await controls.presentFile(uri, attachment.name, "", uuidv4());
+    else await controls.openFile(uri, mimeType);
+  } finally {
+    end();
+  }
 }
 
 export async function openAttachmentInViewer(input: {

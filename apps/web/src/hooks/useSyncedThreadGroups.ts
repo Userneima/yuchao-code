@@ -1,10 +1,12 @@
-import { AuthSettingsWriteScope, type EnvironmentId } from "@t3tools/contracts";
+import { AuthSettingsWriteScope, EnvironmentId } from "@t3tools/contracts";
 import {
   filterNamedThreadGroupsForEnvironment,
   replaceEnvironmentNamedThreadGroups,
   sameNamedThreadGroups,
   type NamedThreadGroup,
   type NamedThreadGroupEdit,
+  threadGroupEnvironmentId,
+  threadKeyEnvironmentId,
 } from "@t3tools/shared/threadGrouping";
 import { useEffect, useRef } from "react";
 
@@ -12,36 +14,28 @@ import { appAtomRegistry } from "../rpc/atomRegistry";
 import { useEnvironments } from "../state/environments";
 import { environmentPresentations } from "../state/presentation";
 import { serverEnvironment } from "~/state/server";
-import {
-  readEnvironmentScope,
-  readEnvironmentScopeDenied,
-  useEnvironmentsWithScope,
-} from "../state/session";
+import { readEnvironmentScope, useEnvironmentsWithScope } from "../state/session";
 import { useAtomCommand } from "../state/use-atom-command";
-import { useUiStateStore } from "../uiStateStore";
+import { applyThreadGroupEdit, useUiStateStore } from "../uiStateStore";
 
 /**
  * fork: each server stores only its own sidebar thread groups so desktop, local web,
  * hosted web, and mobile share them without leaking groups across hosts.
  */
 export function useSyncedThreadGroups(): {
-  readonly editThreadGroups: (edit: NamedThreadGroupEdit) => void;
+  readonly planEdit: (
+    edit: NamedThreadGroupEdit,
+    groups: readonly NamedThreadGroup[],
+  ) => (() => void) | null;
   readonly canEditThreadGroupEnvironment: (envId: string | null) => boolean;
 } {
   const { environments } = useEnvironments();
   const writableEnvIds = useEnvironmentsWithScope(environments, AuthSettingsWriteScope);
   const localGroups = useUiStateStore((store) => store.threadGroups);
   const setThreadGroups = useUiStateStore((store) => store.setThreadGroups);
-  const applyLocalEdit = useUiStateStore((store) => store.applyThreadGroupEdit);
   const updateSettings = useAtomCommand(serverEnvironment.updateSettings, {
     label: "save thread groups",
   });
-  const pendingByEnvRef = useRef(
-    new Map<
-      string,
-      { readonly prev: readonly NamedThreadGroup[]; readonly next: readonly NamedThreadGroup[] }
-    >(),
-  );
   const lastServerByEnvRef = useRef(new Map<string, readonly NamedThreadGroup[]>());
   const seededEnvIdsRef = useRef(new Set<string>());
 
@@ -75,17 +69,10 @@ export function useSyncedThreadGroups(): {
     });
   };
 
-  const canEditThreadGroupEnvironment = (envId: string | null): boolean => {
-    if (envId === null) return true;
-    const env = environments.find((item) => item.environmentId === envId);
-    if (!env || env.serverConfig === null) return true;
-    if (writableEnvIds.has(env.environmentId)) return true;
-    if (readEnvironmentScopeDenied(env.environmentId, AuthSettingsWriteScope)) return false;
-    if (env.serverConfig.settings.sidebarThreadGroups !== undefined) return false;
-    return true;
-  };
+  const canEditThreadGroupEnvironment = (envId: string | null) =>
+    !!envId && writableEnvIds.has(EnvironmentId.make(envId));
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- mirrors each connected server's sidebar thread groups into local uiStateStore and flushes pending per-host edits once write scope settles
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- mirrors each connected server's sidebar thread groups into local uiStateStore
   useEffect(() => {
     const activeEnvIds = new Set<string>();
     for (const env of environments) {
@@ -107,24 +94,6 @@ export function useSyncedThreadGroups(): {
       const serverGroups =
         raw === undefined ? undefined : filterNamedThreadGroupsForEnvironment(raw, envId);
       const canWrite = writableEnvIds.has(envId);
-      const denied = readEnvironmentScopeDenied(envId, AuthSettingsWriteScope);
-
-      if (pendingByEnvRef.current.has(envId)) {
-        if (!canWrite && !denied) continue;
-        const pending = pendingByEnvRef.current.get(envId)!;
-        pendingByEnvRef.current.delete(envId);
-        if (canWrite) {
-          seededEnvIdsRef.current.add(envId);
-          if (serverGroups !== undefined) {
-            lastServerByEnvRef.current.set(envId, serverGroups);
-          }
-          if (serverGroups === undefined || !sameNamedThreadGroups(pending.next, serverGroups)) {
-            persistForEnv(envId, serverGroups ?? pending.prev, pending.next);
-          }
-        }
-        continue;
-      }
-
       if (serverGroups === undefined) {
         const localForEnv = filterNamedThreadGroupsForEnvironment(localGroups, envId);
         if (!seededEnvIdsRef.current.has(envId) && canWrite && localForEnv.length > 0) {
@@ -149,30 +118,53 @@ export function useSyncedThreadGroups(): {
     }
   });
 
-  const editThreadGroups = (edit: NamedThreadGroupEdit) => {
-    const prev = useUiStateStore.getState().threadGroups;
-    applyLocalEdit(edit);
-    const next = useUiStateStore.getState().threadGroups;
-    for (const [envId, presentation] of appAtomRegistry.get(
-      environmentPresentations.presentationsAtom,
-    )) {
-      if (presentation.serverConfig === null) continue;
-      const prevForEnv = filterNamedThreadGroupsForEnvironment(prev, envId);
-      const nextForEnv = filterNamedThreadGroupsForEnvironment(next, envId);
-      if (sameNamedThreadGroups(prevForEnv, nextForEnv)) continue;
-      const canWrite = readEnvironmentScope(envId, AuthSettingsWriteScope);
-      const denied = readEnvironmentScopeDenied(envId, AuthSettingsWriteScope);
-      if (!canWrite && !denied) {
-        pendingByEnvRef.current.set(envId, { prev: prevForEnv, next: nextForEnv });
-        continue;
-      }
-      pendingByEnvRef.current.delete(envId);
-      if (canWrite) {
+  const planEdit = (edit: NamedThreadGroupEdit, groups: readonly NamedThreadGroup[]) => {
+    const current = useUiStateStore.getState();
+    if (current.threadGroups !== localGroups) return null;
+    const owner = "threadKeys" in edit ? null : groups.find((group) => group.id === edit.id);
+    const affected = new Set(
+      "threadKeys" in edit
+        ? edit.threadKeys.map(threadKeyEnvironmentId)
+        : [owner ? threadGroupEnvironmentId(owner) : null],
+    );
+    const presentations = appAtomRegistry.get(environmentPresentations.presentationsAtom);
+    const environmentsToWrite: EnvironmentId[] = [];
+    let baseline = localGroups;
+    for (const id of affected) {
+      if (!id || !canEditThreadGroupEnvironment(id)) return null;
+      const envId = EnvironmentId.make(id);
+      if (!readEnvironmentScope(envId, AuthSettingsWriteScope)) return null;
+      const raw = presentations.get(envId)?.serverConfig?.settings.sidebarThreadGroups;
+      // A server update can arrive while a native menu or rename dialog is open.
+      if (
+        raw !== undefined &&
+        !sameNamedThreadGroups(
+          filterNamedThreadGroupsForEnvironment(raw, envId),
+          lastServerByEnvRef.current.get(envId) ??
+            filterNamedThreadGroupsForEnvironment(localGroups, envId),
+        )
+      )
+        return null;
+      environmentsToWrite.push(envId);
+      baseline = replaceEnvironmentNamedThreadGroups(baseline, envId, groups);
+    }
+    const next = applyThreadGroupEdit({ ...current, threadGroups: baseline }, edit);
+    if (sameNamedThreadGroups(baseline, next.threadGroups)) return null;
+    return () => {
+      useUiStateStore.setState({
+        threadGroups: next.threadGroups,
+        collapsedThreadGroupIds: next.collapsedThreadGroupIds,
+      });
+      for (const envId of environmentsToWrite) {
+        if (!presentations.get(envId)?.serverConfig) continue;
+        const prevForEnv = filterNamedThreadGroupsForEnvironment(localGroups, envId);
+        const nextForEnv = filterNamedThreadGroupsForEnvironment(next.threadGroups, envId);
+        if (sameNamedThreadGroups(prevForEnv, nextForEnv)) continue;
         seededEnvIdsRef.current.add(envId);
         persistForEnv(envId, prevForEnv, nextForEnv);
       }
-    }
+    };
   };
 
-  return { editThreadGroups, canEditThreadGroupEnvironment };
+  return { planEdit, canEditThreadGroupEnvironment };
 }

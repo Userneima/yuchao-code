@@ -1,3 +1,6 @@
+import { useAtomValue } from "@effect/atom-react";
+import { AsyncResult } from "effect/reactivity";
+import { mobilePreferencesAtom } from "../../state/preferences";
 import { overflowNavigationTabs } from "../layout/workspace/navigation-tab-order";
 import {
   NAVIGATION_TAB_ICONS,
@@ -303,9 +306,15 @@ function useOverflowRows(): SettingsListRow[] {
   const m = useMessages();
   const order = useNavigationTabOrder();
   const hidden = useHiddenNavigationTabs();
+  const preferences = useAtomValue(mobilePreferencesAtom);
+  const explicitlyHidden = AsyncResult.isSuccess(preferences)
+    ? preferences.value.hiddenNavigationTabs
+    : undefined;
   const { layout } = useAdaptiveWorkspaceLayout();
   const tabs =
-    Platform.OS === "android" && layout.usesSplitView ? [] : overflowNavigationTabs(order, hidden);
+    Platform.OS === "android" && layout.usesSplitView
+      ? []
+      : overflowNavigationTabs(order, hidden, explicitlyHidden);
   const selectTab = useSelectWorkspaceTab();
   return tabs.map((tab) => ({
     id: tab,

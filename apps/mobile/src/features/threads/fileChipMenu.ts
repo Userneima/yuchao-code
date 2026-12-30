@@ -55,7 +55,7 @@ function fileChipMetadata(target: FileChipTarget) {
   const name = fileBasename(path);
   const dot = name.lastIndexOf(".");
   const mimeType = dot < 0 ? null : hostPreviewMimeTypeFromExtension(name.slice(dot));
-  return mimeType ? { path, name, mimeType } : null;
+  return { path, name, mimeType: mimeType ?? "application/octet-stream" };
 }
 
 /** Use literal resolved paths so encoded filename characters are not decoded twice. */
@@ -65,7 +65,14 @@ export function fileChipShareSource(target: FileChipTarget, threadId: ThreadId) 
     ? {
         name: metadata.name,
         mimeType: metadata.mimeType,
-        resource: { _tag: "media-file" as const, threadId, path: metadata.path },
+        resource: {
+          _tag: "media-file" as const,
+          threadId,
+          path: metadata.path,
+          ...(metadata.mimeType === "application/octet-stream"
+            ? { disposition: "attachment" as const }
+            : {}),
+        },
       }
     : null;
 }
@@ -74,8 +81,9 @@ export function fileChipMenu(
   target: FileChipTarget,
   resolve: MessageResolver = m,
   resolveLibraryKind?: (mimeType: string) => "image" | "video" | null,
+  canReadFiles = true,
 ): MarkdownFileContextMenu {
-  const metadata = fileChipMetadata(target);
+  const metadata = canReadFiles ? fileChipMetadata(target) : null;
   const libraryKind = metadata ? (resolveLibraryKind?.(metadata.mimeType) ?? null) : null;
   return {
     title: target.fullPath ?? target.relativePath ?? "",
@@ -93,6 +101,9 @@ export function fileChipMenu(
                 libraryKind === "video" ? resolve(msg("Save video")) : resolve(msg("Save image")),
             },
           ]
+        : []),
+      ...(metadata && libraryKind === null
+        ? [{ id: "download", title: resolve(msg("Download")) }]
         : []),
       ...(metadata
         ? [

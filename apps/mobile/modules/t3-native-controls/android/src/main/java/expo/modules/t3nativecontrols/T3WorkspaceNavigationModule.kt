@@ -21,8 +21,11 @@ import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
@@ -69,6 +72,7 @@ class T3WorkspaceNavigationModule : Module() {
     Name("T3WorkspaceNavigation")
     View(T3WorkspaceNavigationView::class) {
       Prop("tabs") { view: T3WorkspaceNavigationView, value: List<String> -> view.tabs = value }
+      Prop("downloadCount") { view: T3WorkspaceNavigationView, value: Int -> view.downloadCount = value }
       Prop("tabTitles") { view: T3WorkspaceNavigationView, value: Map<String, String> ->
         view.tabTitles = value
       }
@@ -135,7 +139,8 @@ class T3WorkspaceNavigationView(
   private val onTabSelected by EventDispatcher()
   private val onNewThread by EventDispatcher()
   private val onOverlayChange by EventDispatcher()
-  var tabs by mutableStateOf(listOf("threads", "pullRequests", "issues", "usage", "settings"))
+  var downloadCount by mutableStateOf(0)
+  var tabs by mutableStateOf(listOf("threads", "downloads", "usage", "settings"))
   var tabTitles by mutableStateOf(emptyMap<String, String>())
   var expandedTabTitles by mutableStateOf(emptyMap<String, String>())
   var newThreadTitle by mutableStateOf("New thread")
@@ -201,7 +206,7 @@ class T3WorkspaceNavigationView(
                   NavigationBarItem(
                     selected = selectedTab == tab,
                     onClick = { onTabSelected(mapOf("tab" to tab)) },
-                    icon = { Icon(tabIconPainter(tab), contentDescription = null) },
+                    icon = { TabIcon(tab) },
                     label = { Text(tabTitle(tab), fontSize = (12 * textScale).sp) },
                     colors = NavigationBarItemDefaults.colors(
                       selectedIconColor = Color(selectedColor),
@@ -251,9 +256,8 @@ class T3WorkspaceNavigationView(
               .background(if (selected) Color(indicatorColor) else Color.Transparent, CircleShape),
             contentAlignment = Alignment.Center,
           ) {
-            Icon(
-              tabIconPainter(tab),
-              contentDescription = null,
+            TabIcon(
+              tab,
               modifier = Modifier.size((24 * textScale).dp),
               tint = tint,
             )
@@ -405,7 +409,7 @@ class T3WorkspaceNavigationView(
         Modifier.fillMaxHeight().padding(start = (ITEM_HEIGHT - ICON_SIZE) / 2).clipToBounds(),
         verticalAlignment = Alignment.CenterVertically,
       ) {
-        Icon(tabIconPainter(tab), contentDescription = null, tint = tint)
+        TabIcon(tab, tint = tint)
         Text(
           title,
           Modifier.padding(start = 12.dp).alpha(labelAlpha(fraction)).clearAndSetSemantics {},
@@ -419,11 +423,23 @@ class T3WorkspaceNavigationView(
     }
   }
 
+  @Composable
+  private fun TabIcon(tab: String, modifier: Modifier = Modifier, tint: Color = LocalContentColor.current) {
+    if (tab == "downloads" && downloadCount > 0) {
+      BadgedBox(badge = { Badge { Text(downloadCount.toString()) } }) {
+        Icon(tabIconPainter(tab), contentDescription = null, modifier = modifier, tint = tint)
+      }
+    } else {
+      Icon(tabIconPainter(tab), contentDescription = null, modifier = modifier, tint = tint)
+    }
+  }
+
   private fun tabTitle(tab: String) = tabTitles[tab] ?: when (tab) {
     "threads" -> "Chats"
     "pullRequests" -> "Pulls"
     "issues" -> "Issues"
     "workflows" -> "Workflows"
+    "downloads" -> "Downloads"
     "usage" -> "Usage"
     else -> "Settings"
   }
@@ -438,6 +454,7 @@ class T3WorkspaceNavigationView(
       "pullRequests" -> R.drawable.t3_pull_requests
       "issues" -> R.drawable.t3_issues
       "workflows" -> R.drawable.t3_workflows
+      "downloads" -> R.drawable.t3_downloads
       "usage" -> R.drawable.t3_usage
       else -> R.drawable.t3_settings
     }

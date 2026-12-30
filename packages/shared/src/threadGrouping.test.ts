@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  reconcileNamedThreadGroups,
+  selectableNamedThreadGroups,
   arrangeNamedThreadGroups,
   editNamedThreadGroups,
   filterNamedThreadGroupsForEnvironment,
@@ -393,5 +395,48 @@ describe("sliceNamedThreadGroupBlocks", () => {
     });
     expect(plainSlice.visibleThreads.map(keyOf)).toEqual(["t1", "t2", "t3", "t6"]);
     expect(plainSlice.hiddenThreads.map(keyOf)).toEqual(["t4", "t5"]);
+  });
+});
+
+describe("project membership of thread groups", () => {
+  const legacy = { id: "g", name: "Design", threadKeys: ["e:a", "e:b", "e:c"] };
+  const owners = new Map([
+    ["e:a", "p"],
+    ["e:b", "q"],
+    ["e:c", "p"],
+    ["e:d", "q"],
+  ]);
+  it("splits legacy groups once without colliding with another group or dropping archived members", () => {
+    const other = { id: "g:q", name: "Design", threadKeys: ["e:d"] };
+    const split = reconcileNamedThreadGroups([legacy, other], owners);
+    expect(split).toEqual([
+      { ...legacy, projectId: "p", threadKeys: ["e:a", "e:c"] },
+      { ...legacy, id: "g:q:1", projectId: "q", threadKeys: ["e:b"] },
+      { ...other, projectId: "q" },
+    ]);
+    expect(reconcileNamedThreadGroups(split, owners)).toEqual(split);
+    expect(sanitizeNamedThreadGroups(split)).toEqual(split);
+    expect(sameNamedThreadGroups([other], [split[2]!])).toBe(false);
+    expect(selectableNamedThreadGroups(split, "e", "p", new Set(["e:b", "e:d"]))).toEqual([]);
+    expect(selectableNamedThreadGroups(split, "e", "p", new Set(["e:a", "e:b"]))).toEqual([
+      split[0],
+    ]);
+    expect(selectableNamedThreadGroups(split, "other", "p", new Set(["e:a"]))).toEqual([]);
+    expect(
+      editNamedThreadGroups(split, { type: "add", id: "g", projectId: "q", threadKeys: ["e:d"] }),
+    ).toEqual(split);
+  });
+  it("keeps unloaded members and removes only known deletions and moves", () => {
+    expect(reconcileNamedThreadGroups([legacy], new Map([["e:a", "p"]]))).toEqual([legacy]);
+    const assigned = { ...legacy, projectId: "p" };
+    const partial = new Map([
+      ["e:a", null],
+      ["e:b", "q"],
+    ]);
+    expect(reconcileNamedThreadGroups([assigned], partial)).toEqual([
+      { ...assigned, threadKeys: ["e:c"] },
+    ]);
+    partial.set("e:c", null);
+    expect(reconcileNamedThreadGroups([assigned], partial)).toEqual([]);
   });
 });

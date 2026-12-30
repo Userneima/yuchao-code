@@ -1,3 +1,4 @@
+import { projectThreadGroups, threadGroupProjects } from "./thread-group-scope";
 import { groupForProject, type ProjectGroup } from "../../lib/projectGroups";
 import { msg, plural, part as gtPart } from "gt-react-native";
 import {
@@ -55,7 +56,6 @@ import { isGroupedThreadLineage, type EnvironmentId, type ProjectId } from "@t3t
 import {
   arrangeGroupedThreads,
   arrangeNamedThreadGroups,
-  partitionCrossFolderThreadGroups,
   sliceNamedThreadGroupBlocks,
   type NamedThreadGroup,
 } from "@t3tools/shared/threadGrouping";
@@ -426,7 +426,6 @@ export type ThreadGroupSectionEntry =
 export interface ThreadListV2Layout {
   readonly items: ThreadListV2Item[];
   readonly projectFolders?: ReadonlyArray<ThreadListV2ProjectFolder> | null;
-  readonly crossFolderThreadGroups?: ReadonlyArray<ThreadGroupRangeEntry>;
   readonly folderThreadGroupBlocks?: ReadonlyMap<string, ReadonlyArray<ThreadGroupSectionEntry>>;
   readonly flatActiveThreadGroupBlocks?: ReadonlyArray<ThreadGroupSectionEntry>;
   readonly activeThreadKeys?: ReadonlySet<string>;
@@ -663,7 +662,6 @@ function groupFolderRows(
 
 export function buildThreadListV2ListItems(input: {
   readonly namedGroups?: readonly ProjectGroup[] | undefined;
-  readonly crossFolderThreadGroups?: ReadonlyArray<ThreadGroupRangeEntry> | undefined;
   readonly folderThreadGroupBlocks?:
     | ReadonlyMap<string, ReadonlyArray<ThreadGroupSectionEntry>>
     | undefined;
@@ -776,23 +774,15 @@ export function buildThreadListV2ListItems(input: {
     }
     return rows;
   };
-  const crossFolderRows = input.crossFolderThreadGroups ?? [];
   const folderBlocks = input.folderThreadGroupBlocks;
   const pinnedEnd =
-    crossFolderRows[0]?.startIndex ??
     input.projectFolders?.[0]?.startIndex ??
     (input.flatActiveThreadGroupBlocks && input.flatActiveThreadGroupBlocks.length > 0
       ? ((input.flatActiveThreadGroupBlocks[0]?.kind === "thread"
           ? input.flatActiveThreadGroupBlocks[0].itemIndex
           : input.flatActiveThreadGroupBlocks[0]?.startIndex) ?? activeEnd)
       : activeEnd);
-  const preFolderItems: ThreadListV2ListItem[] = [
-    ...threadItems.slice(0, pinnedEnd),
-    ...crossFolderRows.flatMap((entry) => [
-      entry.row,
-      ...threadItems.slice(entry.startIndex, entry.startIndex + entry.rowCount),
-    ]),
-  ];
+  const preFolderItems = threadItems.slice(0, pinnedEnd);
   const spliceFoldersWithThreadGroups = (folders: ReadonlyArray<ThreadListV2ProjectFolder>) => {
     if (!folderBlocks || folderBlocks.size === 0) {
       return spliceProjectFolderListItems(threadItems, activeEnd, folders, shelfDisabled).slice(
@@ -1037,7 +1027,9 @@ export function buildThreadListV2Items(input: {
   const groupDepthByKey = new Map<string, number>();
   const groupDepthOf = (thread: EnvironmentThreadShell) =>
     groupDepthByKey.get(threadShellKey(thread)) ?? 0;
-  const threadGroups = input.threadGroups ?? [];
+  const threadGroups = input.threadGroups?.length
+    ? projectThreadGroups(input.threadGroups, threadGroupProjects(input.threads))
+    : [];
   const namedKeys = new Set(threadGroups.flatMap((group) => group.threadKeys));
   const orderedPinned = nestGroupedThreads(
     applyPendingThreadOrder(partition.pinnedThreads, "pinned", pending),
@@ -1083,7 +1075,6 @@ export function buildThreadListV2Items(input: {
       groupDepth: groupDepthOf(thread),
     });
   }
-  const crossFolderThreadGroups: ThreadGroupRangeEntry[] = [];
   const folderThreadGroupBlocks = new Map<string, ThreadGroupSectionEntry[]>();
   let flatActiveThreadGroupBlocks: ThreadGroupSectionEntry[] = [];
   let builtProjectFolders: ThreadListV2ProjectFolder[] | null = null;
@@ -1103,41 +1094,6 @@ export function buildThreadListV2Items(input: {
   });
 
   if (projectFolders !== null) {
-    const folderKeyByProjectRef = new Map<string, string>();
-    for (const group of projectFolders.groups) {
-      for (const ref of group.memberProjectRefs) {
-        folderKeyByProjectRef.set(`${ref.environmentId}:${ref.projectId}`, group.key);
-      }
-    }
-    const crossPartition = partitionCrossFolderThreadGroups({
-      threads: orderedActive,
-      keyOf: threadShellKey,
-      folderKeyOf: (thread) =>
-        folderKeyByProjectRef.get(`${thread.environmentId}:${thread.projectId}`) ?? null,
-      groups: threadGroups,
-      collapsedGroupIds: collapsedThreadGroupIds,
-      routeThreadKey: selectedThreadKey,
-    });
-    for (const block of crossPartition.crossFolderBlocks) {
-      const startIndex = items.length;
-      for (const thread of block.visibleThreads) {
-        items.push({
-          thread,
-          variant: "card",
-          snoozed: false,
-          pinned: false,
-          wokeAt: resolveThreadListV2WokeAt(thread, { now }),
-          isLast: false,
-          groupDepth: groupDepthOf(thread) + 1,
-        });
-      }
-      crossFolderThreadGroups.push({
-        kind: "group",
-        row: makeThreadGroupRow(block.group, block.threads, block.collapsed, false),
-        startIndex,
-        rowCount: block.visibleThreads.length,
-      });
-    }
     const groupIndexByProject = new Map<string, number>();
     projectFolders.groups.forEach((group, index) => {
       for (const ref of group.memberProjectRefs) {
@@ -1145,7 +1101,7 @@ export function buildThreadListV2Items(input: {
       }
     });
     const buckets = projectFolders.groups.map((): EnvironmentThreadShell[] => []);
-    for (const thread of crossPartition.remainingThreads) {
+    for (const thread of orderedActive) {
       const idx = groupIndexByProject.get(`${thread.environmentId}:${thread.projectId}`);
       if (idx !== undefined) buckets[idx]!.push(thread);
     }
@@ -1316,7 +1272,6 @@ export function buildThreadListV2Items(input: {
   return {
     items,
     projectFolders: builtProjectFolders,
-    crossFolderThreadGroups,
     folderThreadGroupBlocks,
     flatActiveThreadGroupBlocks,
     activeThreadKeys,

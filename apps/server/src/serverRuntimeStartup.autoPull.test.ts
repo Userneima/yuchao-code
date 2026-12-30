@@ -7,6 +7,8 @@ import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Stream from "effect/Stream";
+import { OrchestrationEventStore } from "./persistence/OrchestrationEventStore.ts";
 import * as Path from "effect/Path";
 import { HttpServer } from "effect/http";
 import * as NetAddress from "effect/net/NetAddress";
@@ -69,6 +71,8 @@ it.effect("parks automatic pull until activation without delaying command readin
       retiredEffects: 0,
       requeuedEffects: 0,
     };
+    const groupCursor = yield* Deferred.make<number>();
+    const groupSweeps: string[] = [];
     const importSummary = { importedThreadCount: 0, importedMessageCount: 0 };
     const dependencies: Layer.Layer<
       Layer.Services<ReturnType<typeof ServerRuntimeStartup.layerWithOptions>>
@@ -123,7 +127,16 @@ it.effect("parks automatic pull until activation without delaying command readin
         publish: (event) => Effect.succeed({ ...event, sequence: 1 }),
       }),
       Layer.mock(BackgroundPolicy.BackgroundPolicy)({}),
+      Layer.mock(OrchestrationEventStore)({
+        latestApplicationSequence: Effect.succeed(5),
+        streamProjectedApplicationEvents: ({ afterSequence }) =>
+          Stream.fromEffect(Deferred.succeed(groupCursor, afterSequence ?? -1)).pipe(Stream.drain),
+      }),
       Layer.mock(ServerSettings.ServerSettingsService)({
+        reconcileThreadGroups: (environment) =>
+          Effect.sync(() => {
+            groupSweeps.push(environment);
+          }),
         start: Effect.void,
         getSettings: Effect.succeed({ ...DEFAULT_SERVER_SETTINGS, defaultAutoPull: true }),
       }),
@@ -186,6 +199,8 @@ it.effect("parks automatic pull until activation without delaying command readin
       yield* Deferred.await(activation);
       expect(yield* Deferred.await(statusCalled)).toBe(cwd);
       yield* startup.awaitCommandReady;
+      expect(yield* Deferred.await(groupCursor)).toBe(5);
+      expect(groupSweeps).toEqual(["auto-pull-environment"]);
     }).pipe(
       Effect.provide(
         ServerRuntimeStartup.layerWithOptions({

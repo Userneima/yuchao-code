@@ -16,6 +16,7 @@ import {
   threadWorkspaceDialogAtom,
   type ThreadWorkspaceDialogRequest,
 } from "../../state/threadWorkspace";
+import { useLegacyThreadGroupMove } from "../../hooks/useLegacyThreadGroupMove";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Button } from "../ui/button";
 import {
@@ -116,6 +117,7 @@ function ThreadWorkspaceDialog({ request }: { readonly request: ThreadWorkspaceD
         project.title.normalize("NFC").toLowerCase().includes(query) ||
         project.workspaceRoot.normalize("NFC").toLowerCase().includes(query)),
   );
+  const beginGroupMove = useLegacyThreadGroupMove();
   const move = useAtomCommand(projectEnvironment.moveThreadWorkspace, { reportFailure: false });
   const [selection, setSelection] = useState<ProjectId | "scratch" | null>(null);
   const [pending, setPending] = useState(false);
@@ -135,6 +137,7 @@ function ThreadWorkspaceDialog({ request }: { readonly request: ThreadWorkspaceD
     if (!target || pending) return;
     setPending(true);
     setError(null);
+    const detach = beginGroupMove(thread);
     const result = await move({
       environmentId: thread.environmentId,
       input: { threadId: thread.threadId, target },
@@ -147,6 +150,7 @@ function ThreadWorkspaceDialog({ request }: { readonly request: ThreadWorkspaceD
       );
       return;
     }
+    detach?.(result.value.projectId);
     toastManager.add({
       type: "success",
       title: gt`Thread workspace updated`,

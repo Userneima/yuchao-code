@@ -6,6 +6,8 @@ import type { ServerConfig } from "@t3tools/contracts";
 
 import type { ZipTreeRow } from "./zipTree";
 
+const download = vi.hoisted(() => vi.fn());
+vi.mock("../../state/downloads", () => ({ startDownload: download }));
 const files = vi.hoisted(() => new Map<string, Uint8Array>());
 const navigation = vi.hoisted(() => ({ remove: null as (() => void) | null }));
 const server = vi.hoisted(() => ({
@@ -244,6 +246,23 @@ it("opens an oversized ZIP chat attachment after the user confirms", async () =>
     expect(screen.container.textContent).toContain("This file is too large to preview."),
   );
   expect(screen.container.textContent).toContain("51.0 MB");
+  const downloadButton = Array.from(screen.container.querySelectorAll("button")).find(
+    (button) => button.textContent === "Download",
+  );
+  expect(downloadButton).toBeDefined();
+  await act(async () => downloadButton!.click());
+  expect(download).toHaveBeenCalledWith({
+    environmentId: "environment-1",
+    threadId: "thread-1",
+    name: "archive.zip",
+    mimeType: "application/zip",
+    resource: {
+      _tag: "attachment",
+      attachmentId: "attachment-1",
+      fileName: "archive.zip",
+      mimeType: "application/zip",
+    },
+  });
   expect(vi.mocked(fetch)).not.toHaveBeenCalled();
   const load = Array.from(screen.container.querySelectorAll("button")).find(
     (button) => button.textContent === "Load anyway",

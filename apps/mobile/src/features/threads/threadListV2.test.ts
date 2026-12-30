@@ -1,3 +1,9 @@
+import {
+  activeThreadGroupKeys,
+  removeMovedLegacyMember,
+  canApplyThreadGroupEdit,
+  projectThreadGroups,
+} from "./thread-group-scope";
 import { editProjectGroups } from "../../lib/projectGroups";
 import { folderDropOverKey } from "./threadDragGap";
 import { threadSearchMatchKey } from "@t3tools/client-runtime/state/thread-search";
@@ -1292,6 +1298,31 @@ describe("Working section beta", () => {
   const ids = (layout: ReturnType<typeof buildThreadListV2Items>) =>
     layout.items.map((item) => item.thread.id);
 
+  it("uses the same working shelf rule for drag targets and group confirmation", () => {
+    const working = `${environmentId}:working`;
+    const finished = `${environmentId}:finished-early`;
+    const projectId = ProjectId.make("p");
+    const groups = [{ id: "ideas", name: "Ideas", projectId, threadKeys: [finished] }];
+    const projects = new Map([
+      [working, projectId],
+      [finished, projectId],
+    ]);
+    for (const workingShelfEnabled of [true, false]) {
+      const active = activeThreadGroupKeys({ threads, now: NOW, workingShelfEnabled });
+      expect(active.has(working)).toBe(!workingShelfEnabled);
+      expect(active.has(finished)).toBe(true);
+      expect(
+        canApplyThreadGroupEdit(
+          { type: "add", id: "ideas", projectId, threadKeys: [working] },
+          groups,
+          groups,
+          projects,
+          active,
+        ),
+      ).toBe(!workingShelfEnabled);
+    }
+  });
+
   it("folds unpinned working threads into a collapsed shelf", () => {
     const layout = build();
     expect(ids(layout)).toEqual([
@@ -1581,6 +1612,94 @@ describe("named thread groups", () => {
     memberProjectRefs: [{ environmentId, projectId }],
   });
 
+  it("removes only the moved member from the latest legacy group and drops empty groups", () => {
+    const key = `${environmentId}:moved`;
+    const other = `${environmentId}:other`;
+    const original = { id: "g", name: "Ideas", threadKeys: [key] };
+    const latest = { ...original, name: "Renamed", threadKeys: [key, other] };
+    expect(removeMovedLegacyMember([latest], key, original)).toEqual([
+      { ...latest, threadKeys: [other] },
+    ]);
+    expect(removeMovedLegacyMember([original], key, original)).toEqual([]);
+    expect(removeMovedLegacyMember([], key, original)).toBeNull();
+    expect(removeMovedLegacyMember([{ ...original, id: "another" }], key, original)).toBeNull();
+    expect(
+      removeMovedLegacyMember([{ ...original, projectId: projectB }], key, original),
+    ).toBeNull();
+    expect(
+      removeMovedLegacyMember([original], key, { ...original, projectId: projectA }),
+    ).toBeNull();
+  });
+
+  it("rechecks membership and project scope when an open menu or prompt is confirmed", () => {
+    const member = `${environmentId}:member`;
+    const next = `${environmentId}:next`;
+    const other = `${environmentId}:other`;
+    const projects = new Map([
+      [member, projectA],
+      [next, projectA],
+      [other, projectB],
+    ]);
+    const active = new Set(projects.keys());
+    const groups = [{ id: "g", name: "Ideas", projectId: projectA, threadKeys: [member] }];
+    const add = { type: "add" as const, id: "g", threadKeys: [next], projectId: projectA };
+    expect(canApplyThreadGroupEdit(add, groups, groups, projects, active)).toBe(true);
+    expect(canApplyThreadGroupEdit(add, groups, groups, projects, new Set([next]))).toBe(false);
+    expect(canApplyThreadGroupEdit(add, groups, [], projects, active)).toBe(false);
+    expect(
+      canApplyThreadGroupEdit({ ...add, threadKeys: [other] }, groups, groups, projects, active),
+    ).toBe(false);
+    expect(
+      canApplyThreadGroupEdit(
+        { ...add, type: "create", id: "new", name: "Ideas", threadKeys: [next, other] },
+        groups,
+        groups,
+        projects,
+        active,
+      ),
+    ).toBe(false);
+    const moved = new Map(projects).set(member, projectB);
+    expect(projectThreadGroups(groups, moved)).toEqual([]);
+    expect(
+      canApplyThreadGroupEdit(
+        { type: "delete", id: "g" },
+        groups,
+        [{ ...groups[0]!, projectId: projectB }],
+        moved,
+        active,
+      ),
+    ).toBe(false);
+    expect(
+      canApplyThreadGroupEdit(
+        { type: "remove-threads", threadKeys: [member] },
+        groups,
+        [{ ...groups[0]!, id: "new" }],
+        projects,
+        active,
+      ),
+    ).toBe(false);
+  });
+
+  it("does not expose unresolved legacy groups or prune unloaded members of a known project", () => {
+    const key = `${environmentId}:known`;
+    const unknown = `${environmentId}:not-loaded`;
+    const legacy = { id: "g", name: "Ideas", threadKeys: [key, unknown] };
+    const projects = new Map([[key, projectA]]);
+    expect(projectThreadGroups([legacy], projects)).toEqual([]);
+    expect(
+      canApplyThreadGroupEdit(
+        { type: "create", id: "new", name: "New", projectId: projectA, threadKeys: [key] },
+        [],
+        [legacy],
+        projects,
+        new Set([key]),
+      ),
+    ).toBe(false);
+    const owned = { ...legacy, projectId: projectA };
+    expect(projectThreadGroups([owned], projects)).toEqual([owned]);
+    expect(legacy.threadKeys).toEqual([key, unknown]);
+  });
+
   it("nests a single-folder group inside its folder, indents members, and retains the selected thread when collapsed", () => {
     const t1 = makeThread({ id: ThreadId.make("t1"), title: "T1", projectId: projectA });
     const t2 = makeThread({
@@ -1620,7 +1739,6 @@ describe("named thread groups", () => {
       items: expandedLayout.items,
       pendingTasks: [],
       projectFolders: expandedLayout.projectFolders,
-      crossFolderThreadGroups: expandedLayout.crossFolderThreadGroups,
       folderThreadGroupBlocks: expandedLayout.folderThreadGroupBlocks,
       flatActiveThreadGroupBlocks: expandedLayout.flatActiveThreadGroupBlocks,
       selectedThreadKey: `${environmentId}:t1`,
@@ -1679,7 +1797,6 @@ describe("named thread groups", () => {
       items: collapsedLayout.items,
       pendingTasks: [],
       projectFolders: collapsedLayout.projectFolders,
-      crossFolderThreadGroups: collapsedLayout.crossFolderThreadGroups,
       folderThreadGroupBlocks: collapsedLayout.folderThreadGroupBlocks,
       flatActiveThreadGroupBlocks: collapsedLayout.flatActiveThreadGroupBlocks,
       selectedThreadKey: `${environmentId}:t1`,
@@ -1699,7 +1816,7 @@ describe("named thread groups", () => {
     }
   });
 
-  it("places cross-folder thread groups above project folders and groups, and supports flat mode", () => {
+  it("splits legacy groups by physical project in folder and flat layouts", () => {
     const tA = makeThread({ id: ThreadId.make("ta"), title: "TA", projectId: projectA });
     const tB = makeThread({ id: ThreadId.make("tb"), title: "TB", projectId: projectB });
     const tC = makeThread({ id: ThreadId.make("tc"), title: "TC", projectId: projectB });
@@ -1726,7 +1843,6 @@ describe("named thread groups", () => {
       items: layout.items,
       pendingTasks: [],
       projectFolders: layout.projectFolders,
-      crossFolderThreadGroups: layout.crossFolderThreadGroups,
       folderThreadGroupBlocks: layout.folderThreadGroupBlocks,
       flatActiveThreadGroupBlocks: layout.flatActiveThreadGroupBlocks,
       namedGroups: [
@@ -1738,16 +1854,19 @@ describe("named thread groups", () => {
         },
       ],
     });
-    expect(rows.map((row) => row.key)).toEqual([
-      "v2-thread-group:cross-1",
-      `v2-thread:${environmentId}:ta`,
-      `v2-thread:${environmentId}:tb`,
-      "v2-project-group:pg1",
-      `v2-project-folder:${environmentId}:${projectB}`,
-      `v2-thread:${environmentId}:tc`,
-    ]);
-    const crossHeader = rows[0];
-    expect(crossHeader?.type === "v2-thread-group" ? crossHeader.nestedInFolder : true).toBe(false);
+    const groups = rows.filter((row) => row.type === "v2-thread-group");
+    expect(groups).toHaveLength(2);
+    expect(groups.every((row) => row.nestedInFolder && row.count === 1)).toBe(true);
+    for (const [id, project] of [
+      ["ta", projectA],
+      ["tb", projectB],
+    ] as const) {
+      const group = groups.find((row) => row.group.projectId === project);
+      expect(group?.group.threadKeys).toEqual([`${environmentId}:${id}`]);
+      expect(rows[rows.indexOf(group!) - 1]?.key).toBe(
+        `v2-project-folder:${environmentId}:${project}`,
+      );
+    }
 
     const flatLayout = buildThreadListV2Items({
       threads: [tA, tB, tC],
@@ -1762,16 +1881,21 @@ describe("named thread groups", () => {
       items: flatLayout.items,
       pendingTasks: [],
       projectFolders: null,
-      crossFolderThreadGroups: flatLayout.crossFolderThreadGroups,
       folderThreadGroupBlocks: flatLayout.folderThreadGroupBlocks,
       flatActiveThreadGroupBlocks: flatLayout.flatActiveThreadGroupBlocks,
     });
-    expect(flatRows.map((row) => row.key)).toEqual([
-      "v2-thread-group:cross-1",
-      `v2-thread:${environmentId}:ta`,
-      `v2-thread:${environmentId}:tb`,
-      `v2-thread:${environmentId}:tc`,
-    ]);
+    expect(
+      flatRows
+        .filter((row) => row.type === "v2-thread-group")
+        .map((row) => row.group.projectId)
+        .sort(),
+    ).toEqual([projectA, projectB].sort());
+    expect(
+      flatRows
+        .filter((row) => row.type === "v2-thread")
+        .map((row) => row.key)
+        .sort(),
+    ).toEqual(["ta", "tb", "tc"].map((id) => `v2-thread:${environmentId}:${id}`));
   });
 
   it("keeps an expanded overflow group open when it holds the selected thread", () => {
@@ -1806,7 +1930,6 @@ describe("named thread groups", () => {
       items: layout.items,
       pendingTasks: [],
       projectFolders: layout.projectFolders,
-      crossFolderThreadGroups: layout.crossFolderThreadGroups,
       folderThreadGroupBlocks: layout.folderThreadGroupBlocks,
       flatActiveThreadGroupBlocks: layout.flatActiveThreadGroupBlocks,
       selectedThreadKey: `${environmentId}:t7`,

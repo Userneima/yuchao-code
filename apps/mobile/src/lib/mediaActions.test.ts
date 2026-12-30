@@ -23,6 +23,10 @@ const state = vi.hoisted(() => ({
   alert: vi.fn(),
 }));
 
+vi.mock("../state/downloadHistory", () => ({
+  beginDownload: () => ({ update: vi.fn() }),
+  useActiveDownloadCount: () => 0,
+}));
 vi.mock("../components/ui/Dialog", () => ({ alert: state.alert }));
 vi.mock("react-native", () => ({
   Alert: { alert: vi.fn() },

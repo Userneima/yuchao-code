@@ -1,3 +1,5 @@
+import { reconcileNamedThreadGroups } from "@t3tools/shared/threadGrouping";
+import { sidebarThreadGroupScope } from "./components/sidebar/threadGroupScope";
 import { ThreadId } from "@t3tools/contracts";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vite-plus/test";
 
@@ -155,6 +157,89 @@ describe("project groups", () => {
 });
 
 describe("thread groups", () => {
+  it("keeps project ownership on disk and offers only groups with a current active member", () => {
+    const projects = new Map([
+      ["env:a", "one"],
+      ["env:b", "two"],
+      ["env:c", "one"],
+      ["env:d", "one"],
+      ["env:archived", "one"],
+    ]);
+    const original = parsePersistedState({
+      threadGroups: [
+        { id: "legacy", name: "Sprint", threadKeys: ["env:a", "env:b"] },
+        { id: "archive", name: "Archive", projectId: "one", threadKeys: ["env:archived"] },
+        { id: "partial", name: "Partial", threadKeys: ["env:d", "env:unknown"] },
+      ],
+    });
+    const groups = reconcileNamedThreadGroups(original.threadGroups, projects);
+    const active = new Set(["env:a", "env:b", "env:c", "env:d"]);
+    const scope = sidebarThreadGroupScope(groups, projects, active, () => true);
+    expect(scope.targets(["env:c"])?.groups.map((g) => g.id)).toEqual(["legacy"]);
+    expect(scope.targets(["env:b"])?.groups.map((g) => g.threadKeys)).toEqual([["env:b"]]);
+    expect(scope.targets(["env:c", "env:b"])).toBeNull();
+    expect(scope.targets(["env:d"])).toBeNull();
+    expect(scope.prepare({ type: "remove-threads", threadKeys: ["env:d"] })).toBeNull();
+    expect(scope.prepare({ type: "delete", id: "partial" })).toBeNull();
+    expect(scope.prepare({ type: "add", id: "legacy", threadKeys: ["env:b"] })).toBeNull();
+    expect(scope.prepare({ type: "add", id: "archive", threadKeys: ["env:c"] })).toBeNull();
+    expect(
+      scope.prepare({
+        type: "create",
+        id: "moved",
+        projectId: "two",
+        name: "New",
+        threadKeys: ["env:c"],
+      }),
+    ).toBeNull();
+    expect(
+      sidebarThreadGroupScope(groups, projects, active, () => false).prepare({
+        type: "delete",
+        id: "legacy",
+      }),
+    ).toBeNull();
+    const plan = scope.prepare({ type: "add", id: "legacy", threadKeys: ["env:c"] })!;
+    const result = applyThreadGroupEdit(makeUiState({ threadGroups: groups }), plan.edit);
+    const saved = parsePersistedState(result).threadGroups;
+    expect(saved).toContainEqual({
+      id: "legacy",
+      name: "Sprint",
+      projectId: "one",
+      threadKeys: ["env:a", "env:c"],
+    });
+    expect(saved).toContainEqual({
+      id: "partial",
+      name: "Partial",
+      threadKeys: ["env:d", "env:unknown"],
+    });
+    const restored = sidebarThreadGroupScope(
+      saved,
+      projects,
+      new Set([...active, "env:archived"]),
+      () => true,
+    );
+    expect(restored.targets(["env:c"])?.groups.map((g) => g.id)).toEqual(["legacy", "archive"]);
+  });
+
+  it("retains collapse on a derived project row until migration or deletion", () => {
+    const legacy = [{ id: "old", name: "Sprint", threadKeys: ["env:a", "env:b"] }];
+    const byProject = reconcileNamedThreadGroups(
+      legacy,
+      new Map([
+        ["env:a", "one"],
+        ["env:b", "two"],
+      ]),
+    );
+    const id = byProject[1]!.id;
+    const collapsed = toggleThreadGroupCollapsed(makeUiState({ threadGroups: legacy }), id);
+    expect(collapsed.collapsedThreadGroupIds).toEqual([id]);
+    expect(setThreadGroups(collapsed, legacy).collapsedThreadGroupIds).toEqual([id]);
+    expect(setThreadGroups(collapsed, byProject).collapsedThreadGroupIds).toEqual([id]);
+    expect(toggleThreadGroupCollapsed(collapsed, id).collapsedThreadGroupIds).toEqual([]);
+    expect(setThreadGroups(collapsed, []).collapsedThreadGroupIds).toEqual([]);
+    expect(setThreadGroupCollapsed(collapsed, "unknown", true)).toBe(collapsed);
+  });
+
   it("creates, expands on add/create, toggles collapse, and prunes stale collapsed ids", () => {
     const created = applyThreadGroupEdit(makeUiState(), {
       type: "create",

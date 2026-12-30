@@ -11,6 +11,7 @@ import type {
   EnvironmentId,
   ProjectId,
   ScopedThreadRef,
+  ThreadId,
 } from "@t3tools/contracts";
 import { formatAttachmentSize } from "@t3tools/client-runtime/state/attachments";
 import { useFormattingLocale } from "../i18n/formattingLocale";
@@ -106,6 +107,7 @@ export function ComposerContextSheet(props: {
   readonly onOpenSkill?: () => void;
   readonly onOpenThread?: (thread: ScopedThreadRef) => void;
   readonly environmentId?: EnvironmentId;
+  readonly threadId?: ThreadId;
   readonly projectId?: ProjectId;
   readonly records?: ReadonlyArray<ComposerContextRecord>;
   readonly attachments?: ReadonlyArray<DraftComposerAttachment>;
@@ -142,7 +144,11 @@ export function ComposerContextSheet(props: {
       mimeType,
     };
     const remoteSource = props.environmentId
-      ? { environmentId: props.environmentId, resource }
+      ? {
+          environmentId: props.environmentId,
+          ...(props.threadId ? { threadId: props.threadId } : {}),
+          resource,
+        }
       : null;
     if (videoMimeType(record)) {
       if (localFile?.type === "file") {
@@ -433,6 +439,7 @@ export function ComposerContextSheet(props: {
                 ?.fileUri,
             ])}
             record={attachmentRecord}
+            threadId={props.threadId}
             environmentId={props.environmentId}
             attachment={props.attachments?.find(
               (entry) => entry.id === attachmentRecord.attachmentId,

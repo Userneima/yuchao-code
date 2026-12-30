@@ -73,6 +73,7 @@ import {
   THREAD_LIST_V2_SETTLED_PAGE_COUNT,
   threadListInboxReturns,
 } from "./threadListV2";
+import { activeThreadGroupKeys } from "./thread-group-scope";
 import { useThreadListNow } from "./use-thread-list-now";
 import { useThreadListV2ShelfPreferences } from "./use-thread-list-v2-shelf-preferences";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
@@ -256,6 +257,18 @@ function ThreadArrangementSheet(props: { onClose: () => void }) {
     editThreadGroups,
   } = useThreadListV2ShelfPreferences();
   const now = useThreadListNow(threads);
+  const groupableKeys = useMemo(
+    () =>
+      activeThreadGroupKeys({
+        threads,
+        now,
+        queuedThreadKeys,
+        settlementEnvironmentIds: listEnvironments.settlementEnvironmentIds,
+        snoozeEnvironmentIds: listEnvironments.snoozeEnvironmentIds,
+        workingShelfEnabled: workingShelfEnabled && !boringSidebarEnabled,
+      }),
+    [threads, now, queuedThreadKeys, listEnvironments, workingShelfEnabled, boringSidebarEnabled],
+  );
   const [expanded, setExpanded] = useState({ snoozed: false, settled: false });
   const [settledVisibleCount, setSettledVisibleCount] = useState(
     THREAD_LIST_V2_SETTLED_INITIAL_COUNT,
@@ -446,10 +459,13 @@ function ThreadArrangementSheet(props: { onClose: () => void }) {
         const env = source.environmentId;
         const sourceGroup = namedThreadGroupForKey(threadGroups, keyOf(source));
         const overGroup = namedThreadGroupForKey(threadGroups, keyOf(over));
-        if (overGroup) {
+        if (overGroup && over.projectId === source.projectId) {
           // As on web: a named group lists its members flat and never moves their project.
           if (
             overGroup !== sourceGroup &&
+            groupableKeys.has(keyOf(source)) &&
+            overGroup.threadKeys.some((key) => groupableKeys.has(key)) &&
+            overGroup.projectId === source.projectId &&
             threadGroupEnvironmentId(overGroup) === env &&
             canEditThreadGroupEnvironment(env)
           ) {
@@ -726,6 +742,7 @@ function ThreadArrangementSheet(props: { onClose: () => void }) {
                                         void editThreadGroups({
                                           type: "add",
                                           id: join.id,
+                                          projectId: t.projectId,
                                           threadKeys: [keyOf(t)],
                                         }),
                                     });

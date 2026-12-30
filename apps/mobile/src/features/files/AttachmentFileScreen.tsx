@@ -20,6 +20,7 @@ import { isFileBackedComposerAttachment } from "../../lib/composerImages";
 import { copyTextWithHaptic } from "../../lib/copyTextWithHaptic";
 import { removeComposerDraftAttachment, useComposerDraft } from "../../state/use-composer-drafts";
 import { useEnvironmentServerConfig } from "../../state/entities";
+import { startDownload } from "../../state/downloads";
 import { useRefreshAssetUrl } from "../../state/assets";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { useAppearancePreferences } from "../settings/appearance/AppearancePreferencesProvider";
@@ -116,6 +117,28 @@ export function AttachmentFileScreen(props: AttachmentFileScreenProps) {
   };
 
   const { content, renderedMode, activeMode, setRendered, share, sharing } = document;
+  const downloadAction =
+    environmentId && !draftKey
+      ? ({
+          id: "download",
+          title: gt`Download`,
+          icon: "tray.and.arrow.down",
+          inline: false,
+          onPress: () =>
+            startDownload({
+              name: params.name,
+              mimeType: params.mimeType,
+              environmentId,
+              ...(params.threadId ? { threadId: ThreadId.make(params.threadId) } : {}),
+              resource: {
+                _tag: "attachment",
+                attachmentId: params.attachmentId,
+                fileName: params.name,
+                mimeType: params.mimeType,
+              },
+            }),
+        } as const)
+      : null;
   const menuActions = [
     renderedMode
       ? ({
@@ -156,6 +179,7 @@ export function AttachmentFileScreen(props: AttachmentFileScreenProps) {
           onPress: () => copyTextWithHaptic(content.text),
         } as const)
       : null,
+    downloadAction,
     uri
       ? ({
           id: "share",
@@ -253,6 +277,7 @@ export function AttachmentFileScreen(props: AttachmentFileScreenProps) {
             ? clampFileAttachmentUploadBytes(capabilities.fileAttachments.maxUploadBytes)
             : undefined
         }
+        onDownload={downloadAction?.onPress}
         onSave={() => void share()}
         onRemove={draftKey ? removeFromDraft : null}
       />

@@ -107,11 +107,16 @@ export const readFileRevision = (filePath: string) =>
     NodeFSP.stat(filePath, { bigint: true }).then(mediaFileRevision, () => null),
   );
 
-export const readMediaFileHeader = (filePath: string, file: OpenMediaFile, byteCount: number) =>
+export const readMediaFileHeader = (
+  filePath: string,
+  file: OpenMediaFile,
+  byteCount: number,
+  offset = 0,
+) =>
   Effect.tryPromise({
     try: async () => {
       const buffer = new Uint8Array(byteCount);
-      const { bytesRead } = await file.handle.read(buffer, 0, byteCount, 0);
+      const { bytesRead } = await file.handle.read(buffer, 0, byteCount, offset);
       return buffer.subarray(0, bytesRead);
     },
     catch: (cause) => new MediaFileReadError({ path: filePath, cause }),

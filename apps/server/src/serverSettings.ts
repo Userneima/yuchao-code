@@ -1,5 +1,6 @@
 import {
   DEFAULT_SERVER_SETTINGS,
+  type EnvironmentId,
   type McpServerName,
   type McpServerProjectOverride,
   ModelSelection,
@@ -25,6 +26,11 @@ import {
   type SecretReference,
   withIdleCompaction,
 } from "@t3tools/contracts";
+import {
+  reconcileNamedThreadGroups,
+  sameNamedThreadGroups,
+  type NamedThreadGroup,
+} from "@t3tools/shared/threadGrouping";
 import * as Cache from "effect/Cache";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -367,6 +373,11 @@ export class ServerSettingsService extends Context.Service<
     readonly managedPolicy?: ManagedPolicySummary | undefined;
 
     readonly getSettings: Effect.Effect<ServerSettings, ServerSettingsError>;
+
+    /** Enable project ownership checks only after the V2 shell import completes. */
+    readonly reconcileThreadGroups?: (
+      environmentId: EnvironmentId,
+    ) => Effect.Effect<void, ServerSettingsError>;
 
     readonly updateSettings: (
       patch: ServerSettingsPatch,
@@ -923,6 +934,8 @@ function foldLegacyProjectSettings(
     ...deriveLegacyProjectOverrides({ projectSettingsOverrides }),
   };
 }
+
+const encodeThreadIds = Schema.encodeSync(Schema.fromJsonString(Schema.Array(Schema.String)));
 
 const make = Effect.gen(function* () {
   const { settingsPath } = yield* ServerConfig.ServerConfig;
@@ -1488,9 +1501,52 @@ const make = Effect.gen(function* () {
     );
   };
 
+  let threadGroupEnvironment: EnvironmentId | undefined;
+  const authoritativeThreadGroups = Effect.fn("serverSettings.authoritativeThreadGroups")(
+    function* (
+      groups: readonly NamedThreadGroup[],
+      previous: readonly NamedThreadGroup[],
+      environmentId: EnvironmentId,
+    ) {
+      const prefix = environmentId + ":";
+      const ids = groups.flatMap((group) =>
+        group.threadKeys
+          .filter((key) => key.startsWith(prefix))
+          .map((key) => key.slice(prefix.length)),
+      );
+      if (!ids.length) return groups;
+      // The projection contains archived and settled threads even when no client has loaded them.
+      // The LEFT JOIN distinguishes a confirmed missing row from an environment this server doesn't own.
+      const rows = yield* sql<{ thread_id: string; project_id: string | null }>`
+      SELECT member.value AS thread_id, CASE WHEN p.deleted_at IS NULL THEN t.project_id END AS project_id
+      FROM json_each(${encodeThreadIds(ids)}) AS member
+      LEFT JOIN orchestration_v2_projection_threads AS t
+        ON t.thread_id = member.value AND t.deleted_at IS NULL
+      LEFT JOIN projection_projects AS p ON p.project_id = t.project_id
+    `.pipe(
+        NodeSqliteClient.readOnly,
+        Effect.mapError(
+          (cause) =>
+            new ServerSettingsError({ settingsPath, operation: "read-project-settings", cause }),
+        ),
+      );
+      const owners = new Map(rows.map((row) => [prefix + row.thread_id, row.project_id]));
+      // Older clients omit projectId. Never let their echo move an existing group into another project.
+      const bound = new Map(previous.map((group) => [group.id, group.projectId]));
+      return reconcileNamedThreadGroups(
+        groups.map((group) => {
+          const projectId = bound.get(group.id);
+          return projectId ? { ...group, projectId } : group;
+        }),
+        owners,
+      );
+    },
+  );
+
   const updateAndPersistSettings = (
     patch: ServerSettingsPatch,
     update: (current: ServerSettings) => Effect.Effect<ServerSettings, ServerSettingsError>,
+    sweepGroups = false,
   ): Effect.Effect<ServerSettings, ServerSettingsError> =>
     writeSemaphore.withPermits(1)(
       Effect.gen(function* () {
@@ -1502,14 +1558,22 @@ const make = Effect.gen(function* () {
             cause: parseFailure.value,
           });
         }
+        let candidate = yield* update(current);
+        if (threadGroupEnvironment && (sweepGroups || patch.sidebarThreadGroups !== undefined)) {
+          const before = current.sidebarThreadGroups ?? [];
+          const groups = yield* authoritativeThreadGroups(
+            candidate.sidebarThreadGroups ?? [],
+            before,
+            threadGroupEnvironment,
+          );
+          if (sweepGroups && sameNamedThreadGroups(before, groups)) return current;
+          candidate = { ...candidate, sidebarThreadGroups: groups };
+        }
         // An older client echoes a reference as the redacted marker; restore it before vetting so
         // a removed provider's reference is cleared below rather than restored by persistence.
         const updated = withoutRedirectedSecrets(
           current,
-          withEchoedObservabilityUrls(
-            current,
-            withEchoedSecretReferences(current, yield* update(current)),
-          ),
+          withEchoedObservabilityUrls(current, withEchoedSecretReferences(current, candidate)),
         );
         // Vet before secrets: a variable the policy hides from clients is not one they removed.
         const vetted = managed.vetWrite(current, yield* normalizeServerSettings(updated), patch);
@@ -1729,6 +1793,11 @@ const make = Effect.gen(function* () {
     start,
     ready: Deferred.await(startedDeferred),
     getSettings: getMaterializedSettings,
+    reconcileThreadGroups: (environmentId) =>
+      Effect.suspend(() => {
+        threadGroupEnvironment = environmentId;
+        return updateAndPersistSettings({}, Effect.succeed, true).pipe(Effect.asVoid);
+      }),
     updateSettings: (patch) =>
       updateAndPersistSettings(patch, (current) =>
         ensureSecretProviderWritesAllowed(patch, settingsPath).pipe(

@@ -1635,6 +1635,12 @@ describe("sidebar project folder pinning", () => {
 describe("sidebar named thread groups", () => {
   it("creates, collapses, expands, renames, and ungroups a thread group within a project folder", async () => {
     using stack = new DisposableStack();
+    vi.mocked(useEnvironmentsWithScope).mockReturnValue(new Set([EnvironmentId.make("local")]));
+    vi.mocked(readEnvironmentScope).mockReturnValue(true);
+    stack.defer(() => {
+      vi.mocked(useEnvironmentsWithScope).mockRestore();
+      vi.mocked(readEnvironmentScope).mockRestore();
+    });
     const previousSettings = getClientSettings();
     const previousGroups = useUiStateStore.getState().threadGroups;
     const style = document.createElement("style");
@@ -1822,8 +1828,14 @@ describe("sidebar named thread groups", () => {
     expect(screen.container.textContent).toContain("Thread 2");
   });
 
-  it("creates a top-level cross-project thread group from the multi-select context menu and removes members", async () => {
+  it("rejects cross-project multi-selection and displays legacy groups inside their own folders", async () => {
     using stack = new DisposableStack();
+    vi.mocked(useEnvironmentsWithScope).mockReturnValue(new Set([EnvironmentId.make("local")]));
+    vi.mocked(readEnvironmentScope).mockReturnValue(true);
+    stack.defer(() => {
+      vi.mocked(useEnvironmentsWithScope).mockRestore();
+      vi.mocked(readEnvironmentScope).mockRestore();
+    });
     const previousSettings = getClientSettings();
     const previousGroups = useUiStateStore.getState().threadGroups;
     stack.defer(() => {
@@ -1880,46 +1892,29 @@ describe("sidebar named thread groups", () => {
         }),
       );
     });
-    await userEvent.type(
-      page.getByRole("textbox", { name: "Thread group name" }),
-      "Cross Group{Enter}",
-    );
-
-    await vi.waitFor(() => {
-      const topGroup = screen.container.querySelector('[data-testid="sidebar-thread-group-top"]');
-      const firstFolder = screen.container.querySelector('[data-testid="sidebar-project-folder"]');
-      expect(topGroup?.textContent).toContain("Cross Group");
-      expect(
-        Boolean(
-          topGroup &&
-          firstFolder &&
-          topGroup.compareDocumentPosition(firstFolder) & Node.DOCUMENT_POSITION_FOLLOWING,
-        ),
-      ).toBe(true);
-    });
-
-    // Select both again and remove them from the group via context menu.
-    const row0 = screen.container.querySelector<HTMLElement>(
-      `[data-sidebar-row="${scopedThreadKey(scopeThreadRef(threadA.environmentId, threadA.id))}"]`,
-    )!;
-    const row1Again = screen.container.querySelector<HTMLElement>(
-      `[data-sidebar-row="${scopedThreadKey(scopeThreadRef(threadB.environmentId, threadB.id))}"]`,
-    )!;
-    await userEvent.click(page.elementLocator(row0), { modifiers: [modifier] });
-    await userEvent.click(page.elementLocator(row1Again), { modifiers: [modifier] });
-    showMenu.mockResolvedValueOnce("thread-group:remove");
-    await act(async () => {
-      row1Again.dispatchEvent(
-        new MouseEvent("contextmenu", {
-          bubbles: true,
-          cancelable: true,
-          clientX: 20,
-          clientY: 20,
-        }),
-      );
+    expect(showMenu).toHaveBeenCalled();
+    expect(JSON.stringify(showMenu.mock.calls.at(-1)?.[0])).not.toContain("thread-group:new");
+    expect(
+      screen.container.querySelector('[data-testid="sidebar-thread-selection-bar"]')?.textContent,
+    ).not.toContain("Set group");
+    expect(useUiStateStore.getState().threadGroups).toEqual([]);
+    await act(() => {
+      useThreadSelectionStore.getState().clearSelection();
+      useUiStateStore.getState().setThreadGroups([
+        {
+          id: "legacy",
+          name: "Sprint",
+          threadKeys: [threadA, threadB].map((thread) =>
+            scopedThreadKey(scopeThreadRef(thread.environmentId, thread.id)),
+          ),
+        },
+      ]);
     });
     await vi.waitFor(() => {
       expect(screen.container.querySelector('[data-testid="sidebar-thread-group-top"]')).toBeNull();
+      const headers = screen.container.querySelectorAll('[data-testid="sidebar-thread-group"]');
+      expect(headers).toHaveLength(2);
+      for (const header of headers) expect(header.textContent).toContain("Sprint");
     });
   });
 });

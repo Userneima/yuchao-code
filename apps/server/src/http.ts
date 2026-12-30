@@ -54,7 +54,14 @@ import { OtlpTracer, OtlpSerialization } from "effect/observability";
 import * as ServerConfig from "./config.ts";
 import { ASSET_ROUTE_PREFIX, readMcpAppHtml, resolveAsset } from "./assets/AssetAccess.ts";
 import { sourceControlMediaResponse } from "./assets/sourceControlMediaResponse.ts";
-import { statMediaFile, streamMediaFile, type OpenMediaFile } from "./assets/MediaFile.ts";
+import {
+  mediaFileRevision,
+  readMediaFileHeader,
+  openMediaFile,
+  statMediaFile,
+  streamMediaFile,
+  type OpenMediaFile,
+} from "./assets/MediaFile.ts";
 import {
   ATTACHMENT_UPLOAD_ROUTE_PREFIX,
   storeAttachmentUpload,
@@ -344,8 +351,24 @@ export const assetFileResponse = Effect.fn("assetFileResponse")(function* (
       { headers },
     );
   }
-  const mediaFile = asset.file;
+  // Pin the same descriptor for the revision, range bounds and stream. A file
+  // replaced between stat and a path-based read must never inherit the prior revision.
+  const videoRange =
+    rangeHeader &&
+    (/^video\/(mp4|quicktime|x-m4v)\b/i.test(asset.mimeType ?? "") ||
+      /\.(mp4|mov|m4v)$/i.test(asset.fileName ?? asset.path));
+  const mediaFile =
+    asset.file ??
+    (videoRange ? yield* openMediaFile(asset.path).pipe(Effect.orElseSucceed(() => null)) : null);
   const mediaInfo = mediaFile ? yield* statMediaFile(asset.path, mediaFile) : undefined;
+  if (videoRange && mediaInfo) {
+    const revision = mediaFileRevision(mediaInfo);
+    const digest = yield* Digest.Digest;
+    headers["X-T3-Video-Revision"] = yield* digest.digestHex(
+      Digest.sha256,
+      new TextEncoder().encode(`${asset.path}\0${revision}`),
+    );
+  }
   const isMedia = /^(?:audio|video)\//i.test(asset.mimeType ?? "");
   if (isMedia) {
     // Without file identity, validators cannot guarantee byte equality; attachments must also expire with their URL.
@@ -426,6 +449,27 @@ export const assetFileResponse = Effect.fn("assetFileResponse")(function* (
     headers["Content-Length"] = String(size);
     if (method === "HEAD" || size === 0n) {
       return HttpServerResponse.stream(Stream.empty, { status, headers });
+    }
+    // Verify small mobile blocks again after reading: an open descriptor pins
+    // replacement by rename, but does not prevent in-place writes.
+    if (
+      videoRange &&
+      status === 206 &&
+      size <= 256n * 1024n &&
+      offset <= BigInt(Number.MAX_SAFE_INTEGER)
+    ) {
+      const bytes = yield* readMediaFileHeader(asset.path, mediaFile, Number(size), Number(offset));
+      const after = yield* statMediaFile(asset.path, mediaFile);
+      if (
+        BigInt(bytes.length) !== size ||
+        mediaFileRevision(after) !== mediaFileRevision(mediaInfo)
+      ) {
+        return HttpServerResponse.empty({
+          status: 412,
+          headers: { "Cache-Control": "private, no-store" },
+        });
+      }
+      return HttpServerResponse.uint8Array(bytes, { status, headers });
     }
     const body = streamMediaFile(mediaFile, offset, size);
     if (!body) {

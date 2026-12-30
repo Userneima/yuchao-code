@@ -2,6 +2,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import {
   DEFAULT_SERVER_SETTINGS,
+  EnvironmentId,
   type ManagedPolicyDocument,
   ModelSelection,
   ProjectId,
@@ -112,6 +113,68 @@ function strictSecretReferencePaths(
 }
 
 it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings", (it) => {
+  it.effect(
+    "reconciles named groups only after shell import, retaining archives and ignoring foreign keys",
+    () =>
+      Effect.gen(function* () {
+        const service = yield* ServerSettingsModule.ServerSettingsService;
+        const config = yield* ServerConfig.ServerConfig;
+        const fs = yield* FileSystem.FileSystem;
+        const sql = yield* SqlClient.SqlClient;
+        const local = EnvironmentId.make("local");
+        const legacy = {
+          id: "g",
+          name: "Plans",
+          threadKeys: [
+            "local:one",
+            "local:two",
+            "local:archived",
+            "local:missing",
+            "local:deleted",
+          ],
+        };
+        const foreign = { id: "remote", name: "Other", threadKeys: ["remote:one"] };
+        const seeded = yield* service.updateSettings({ sidebarThreadGroups: [legacy, foreign] });
+        assert.deepEqual(seeded.sidebarThreadGroups, [legacy, foreign]);
+        for (const [id, project] of [
+          ["one", "a"],
+          ["two", "b"],
+          ["archived", "a"],
+          ["deleted", "b"],
+        ] as const) {
+          yield* sql`INSERT INTO orchestration_v2_projection_threads (
+          thread_id, project_id, title, default_provider, runtime_mode, interaction_mode,
+          created_at, updated_at, archived_at, deleted_at, payload_json
+        ) VALUES (
+          ${id}, ${project}, 'Untitled', 'codex', 'full-access', 'default',
+          '2026-01-01', '2026-01-01', ${id === "archived" ? "2026-01-02" : null},
+          ${id === "deleted" ? "2026-01-02" : null}, '{}'
+        )`;
+        }
+        const sweep = service.reconcileThreadGroups!(local);
+        yield* sweep;
+        const a = { ...legacy, projectId: "a", threadKeys: ["local:one", "local:archived"] };
+        const b = { ...legacy, id: "g:b", projectId: "b", threadKeys: ["local:two"] };
+        const saved = () =>
+          fs.readFileString(config.settingsPath).pipe(
+            Effect.flatMap(decodeServerSettingsJson),
+            Effect.map((s) => s.sidebarThreadGroups),
+          );
+        assert.deepEqual(yield* saved(), [a, b, foreign]);
+        yield* sql`UPDATE orchestration_v2_projection_threads SET project_id = 'b' WHERE thread_id = 'one'`;
+        yield* sql`UPDATE orchestration_v2_projection_threads SET deleted_at = '2026-02-01' WHERE thread_id = 'two'`;
+        yield* sweep;
+        const remaining = { ...a, threadKeys: ["local:archived"] };
+        assert.deepEqual(yield* saved(), [remaining, foreign]);
+        const result = yield* service.updateSettings({ sidebarThreadGroups: [legacy, foreign] });
+        assert.deepEqual(result.sidebarThreadGroups, [remaining, foreign]);
+        yield* sql`INSERT INTO projection_projects (
+          project_id, title, workspace_root, auto_pull, scripts_json, created_at, updated_at, deleted_at
+        ) VALUES ('a','A','/tmp/a',1,'[]','2026-01-01','2026-03-01','2026-03-01')`;
+        yield* sweep;
+        assert.deepEqual(yield* saved(), [foreign]);
+      }).pipe(Effect.provide(layerServerSettings())),
+  );
   it.effect("persists and broadcasts model preferences to other connected clients", () =>
     Effect.scoped(
       Effect.gen(function* () {

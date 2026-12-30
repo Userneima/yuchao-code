@@ -6,7 +6,7 @@ import {
 } from "../../lib/projectGroups";
 import {
   namedThreadGroupForKey,
-  threadGroupEnvironmentId,
+  selectableNamedThreadGroups,
   type NamedThreadGroup,
   type NamedThreadGroupEdit,
 } from "@t3tools/shared/threadGrouping";
@@ -95,6 +95,8 @@ import {
 } from "../../components/ProviderIcon";
 import { useNowAfter } from "../../lib/clock";
 import { cn } from "../../lib/cn";
+import { flattenThemeColor, themeColorWithAlpha } from "../../lib/mobileTheme";
+import { useThreadRowDraftLabel, ThreadRowDraftIcon } from "./thread-row-draft";
 import { copyTextWithHaptic } from "../../lib/copyTextWithHaptic";
 import { copyThreadReference } from "../../lib/copyThreadReference";
 import { useUniwindTheme } from "../../lib/useUniwindTheme";
@@ -1490,7 +1492,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
   readonly groupDepth?: number;
   readonly openChildKey?: string | null;
   readonly namedThreadGroups?: readonly NamedThreadGroup[] | undefined;
-  readonly canAddToNamedThreadGroup?: boolean | undefined;
+  readonly activeThreadKeys?: ReadonlySet<string> | undefined;
   readonly onEditNamedThreadGroups?: ((edit: NamedThreadGroupEdit) => void) | undefined;
 }) {
   const { width: windowWidth } = useWindowDimensions();
@@ -1592,7 +1594,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     snoozeWakeLabelText,
     snoozePresets: snoozePresetSettings,
     namedThreadGroups,
-    canAddToNamedThreadGroup,
+    activeThreadKeys,
     onEditNamedThreadGroups,
     settlementSupported,
   } = props;
@@ -1610,9 +1612,17 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
             },
           )}`
         : null;
+  const draftLabel = useThreadRowDraftLabel(thread, selected, props.openChildKey, props.preview);
+  const draftSurface =
+    draftLabel && !selected
+      ? flattenThemeColor(
+          themeColorWithAlpha(theme["--color-warning-foreground"], 0.04),
+          rowAppearance.providerIconSurfaceColor,
+        )
+      : undefined;
   const rowAccessibilityLabel = threadListV2RowAccessibilityLabel(
     {
-      title: thread.title,
+      title: draftLabel ? `${thread.title}, ${draftLabel}` : thread.title,
       variant,
       woke: !pendingSync && showsWoke,
       statusLabel: pendingSync ? undefined : (statusLabel?.label ?? undefined),
@@ -1910,7 +1920,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
         if (!onEditNamedThreadGroups || !groups) return [];
         const threadKey = `${thread.environmentId}:${thread.id}`;
         const currentGroup = namedThreadGroupForKey(groups, threadKey);
-        const canAdd = canAddToNamedThreadGroup === true;
+        const canAdd = activeThreadKeys?.has(threadKey) === true;
         if (!canAdd && !currentGroup) return [];
         const subactions: MenuAction[] = [
           ...(canAdd
@@ -1920,12 +1930,13 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
                   title: gt`New group…`,
                   image: "folder.badge.plus",
                 } satisfies MenuAction,
-                ...groups
-                  .filter(
-                    (group) =>
-                      group.id !== currentGroup?.id &&
-                      threadGroupEnvironmentId(group) === thread.environmentId,
-                  )
+                ...selectableNamedThreadGroups(
+                  groups,
+                  thread.environmentId,
+                  thread.projectId,
+                  activeThreadKeys,
+                )
+                  .filter((group) => group.id !== currentGroup?.id)
                   .map((group): MenuAction => ({
                     id: `thread-group:add:${group.id}`,
                     title: group.name,
@@ -2140,6 +2151,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
             onConfirm: (value) =>
               onEditNamedThreadGroups({
                 type: "create",
+                projectId: thread.projectId,
                 id: uuidv4(),
                 name: value,
                 threadKeys: [threadKey],
@@ -2151,6 +2163,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       if (nativeEvent.event.startsWith("thread-group:add:")) {
         onEditNamedThreadGroups?.({
           type: "add",
+          projectId: thread.projectId,
           id: nativeEvent.event.slice("thread-group:add:".length),
           threadKeys: [`${thread.environmentId}:${thread.id}`],
         });
@@ -2320,20 +2333,24 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
     tone: {
       text: selected
         ? selectedThreadRowColors.mutedForegroundClassName
-        : rowAppearance.tertiaryForegroundClassName,
+        : draftSurface
+          ? rowAppearance.foregroundClassName
+          : rowAppearance.tertiaryForegroundClassName,
       icon: selected
         ? selectedThreadRowColors.mutedIconTintClassName
         : rowAppearance.tertiaryIconTintClassName,
       mutedIcon: rowAppearance.mutedIconTintClassName,
       time: selected
         ? selectedThreadRowColors.foregroundClassName
-        : rowAppearance.tertiaryForegroundClassName,
-      providerSurfaceColor: rowAppearance.providerIconSurfaceColor,
+        : draftSurface
+          ? rowAppearance.foregroundClassName
+          : rowAppearance.tertiaryForegroundClassName,
+      providerSurfaceColor: draftSurface ?? rowAppearance.providerIconSurfaceColor,
     },
   };
   const showsError =
     (rawStatus === "failed" || rawStatus === "limited") && Boolean(thread.runtime?.lastError);
-  const hasTopTrailing = Boolean(props.hasQueuedMessages || pinnedRow);
+  const hasTopTrailing = Boolean(draftLabel || props.hasQueuedMessages || pinnedRow);
   const statusNode = pendingSync ? (
     <Text className={cn("text-xs", rowItemContent.tone.time)}>{pendingLabel}</Text>
   ) : showsWoke ? (
@@ -2377,6 +2394,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
       topTrailing={
         hasTopTrailing ? (
           <>
+            {draftLabel ? <ThreadRowDraftIcon /> : null}
             {props.hasQueuedMessages ? <QueuedMessageIcon selected={selected} /> : null}
             {pinnedRow ? (
               <SymbolView
@@ -2470,14 +2488,13 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
 
   const selectionHint = multiSelected ? gt`Deselects this thread.` : gt`Selects this thread.`;
   const rowBackgroundClassName = rowAppearance.className;
-  const cardStyle =
-    multiSelected && !selected
-      ? { ...rowAppearance.cardStyle, backgroundColor: theme["--color-thread-hover"] }
-      : rowAppearance.cardStyle;
-  const slimStyle =
-    multiSelected && !selected
-      ? { ...rowAppearance.style, backgroundColor: theme["--color-thread-hover"] }
-      : rowAppearance.style;
+  const highlight = multiSelected && !selected ? theme["--color-thread-hover"] : draftSurface;
+  const cardStyle = highlight
+    ? { ...rowAppearance.cardStyle, backgroundColor: highlight }
+    : rowAppearance.cardStyle;
+  const slimStyle = highlight
+    ? { ...rowAppearance.style, backgroundColor: highlight }
+    : rowAppearance.style;
 
   const rowContent = (close: () => void) =>
     variant === "card" ? (
@@ -2586,7 +2603,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
                 inFolder && !recede && "font-t3-medium",
                 selected
                   ? selectedThreadRowColors.foregroundClassName
-                  : inFolder
+                  : inFolder || draftLabel
                     ? rowAppearance.foregroundClassName
                     : rowAppearance.mutedForegroundClassName,
                 (isRegeneratingTitle || (inFolder && fadeCard)) && "opacity-55",
@@ -2601,7 +2618,9 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
                   "text-xs",
                   selected
                     ? selectedThreadRowColors.mutedForegroundClassName
-                    : rowAppearance.tertiaryForegroundClassName,
+                    : draftSurface
+                      ? rowAppearance.foregroundClassName
+                      : rowAppearance.tertiaryForegroundClassName,
                 )}
                 ellipsizeMode="middle"
                 numberOfLines={1}
@@ -2618,6 +2637,7 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
               />
             ) : null}
           </View>
+          {draftLabel ? <ThreadRowDraftIcon /> : null}
           {pinnedRow ? (
             <SymbolView
               name="pin"
@@ -2675,7 +2695,9 @@ export const ThreadListV2Row = memo(function ThreadListV2Row(props: {
                 inFolder ? "text-xs tabular-nums" : "font-mono text-sm tabular-nums",
                 selected
                   ? selectedThreadRowColors.mutedForegroundClassName
-                  : rowAppearance.tertiaryForegroundClassName,
+                  : draftSurface
+                    ? rowAppearance.foregroundClassName
+                    : rowAppearance.tertiaryForegroundClassName,
               )}
             >
               {timeLabel}

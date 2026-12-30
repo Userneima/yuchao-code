@@ -20,7 +20,7 @@ import { useAdaptiveWorkspaceLayout, useWorkspacePaneState } from "../AdaptiveWo
 import { useWorkspaceTabs } from "./WorkspaceTabsContext";
 import { shouldRestoreNativeSearch } from "./workspace-tabs-state";
 import { useFloatingWorkspaceTabs, useSidebarWorkspaceTabs } from "./useSystemWorkspaceTabBar";
-import { WorkspaceTabToolbarButtons } from "./WorkspaceSectionToolbar";
+import { WorkspaceTabToolbar } from "./WorkspaceSectionToolbar";
 import { useWorkspaceCompose } from "./useWorkspaceCompose";
 import { useThreadSearchHistory } from "../../home/useThreadSearchHistory";
 
@@ -58,7 +58,11 @@ export function WorkspaceToolbar(props: {
   const selectedTab = workspace.settingsOpen ? "settings" : workspace.state.selectedTab;
   const tab = workspace.state.tabs[selectedTab];
   const searchLabel = m(
-    SEARCH_LABELS[selectedTab === "usage" || selectedTab === "workflows" ? "threads" : selectedTab],
+    SEARCH_LABELS[
+      selectedTab === "downloads" || selectedTab === "usage" || selectedTab === "workflows"
+        ? "threads"
+        : selectedTab
+    ],
   );
   const { isTabActive: isListTabActive } = workspace;
   // A retained tab slot stays mounted while another is shown.
@@ -250,10 +254,13 @@ export function WorkspaceToolbar(props: {
           )}
         </Toolbar>
       )}
-      <Toolbar placement="bottom">
-        {sidebarTabs === "toolbar" ? <WorkspaceTabToolbarButtons /> : null}
-        {bottomSearch && searchVisible ? <Toolbar.SearchBarSlot /> : null}
-      </Toolbar>
+      {sidebarTabs === "toolbar" ? (
+        <WorkspaceTabToolbar showSearch={bottomSearch && searchVisible} />
+      ) : (
+        <Toolbar placement="bottom">
+          {bottomSearch && searchVisible ? <Toolbar.SearchBarSlot /> : null}
+        </Toolbar>
+      )}
     </>
   );
 }

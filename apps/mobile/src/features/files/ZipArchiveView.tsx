@@ -365,6 +365,7 @@ function ZipTreeRowView(props: {
 function ZipArchiveHeader(props: {
   readonly name: string;
   readonly subtitle: string;
+  readonly onDownload?: (() => void) | undefined;
   readonly onSave: () => void;
   readonly onRemove: (() => void) | null;
 }) {
@@ -378,6 +379,15 @@ function ZipArchiveHeader(props: {
         if (navigation.canGoBack()) navigation.goBack();
       }}
       actions={[
+        ...(props.onDownload
+          ? [
+              {
+                accessibilityLabel: gt`Download`,
+                icon: "tray.and.arrow.down" as const,
+                onPress: props.onDownload,
+              },
+            ]
+          : []),
         { accessibilityLabel: gt`Save ZIP`, icon: "square.and.arrow.up", onPress: props.onSave },
         ...(props.onRemove
           ? [
@@ -438,6 +448,7 @@ function ZipArchiveFailure(props: {
   readonly failure: ZipFailure;
   readonly onLoadAnyway: () => void;
   readonly onRetry: () => void;
+  readonly onDownload?: (() => void) | undefined;
   readonly onSave: () => void;
 }) {
   const gt = useGT();
@@ -464,8 +475,8 @@ function ZipArchiveFailure(props: {
             ) : null}
             <Button
               tone={props.failure.retry || props.failure.canLoadAnyway ? "secondary" : "primary"}
-              label={gt`Save ZIP`}
-              onPress={props.onSave}
+              label={props.onDownload ? gt`Download` : gt`Save ZIP`}
+              onPress={props.onDownload ?? props.onSave}
             />
           </View>
         }
@@ -585,6 +596,7 @@ export function ZipArchiveView(props: {
   readonly environmentId: EnvironmentId | null;
   readonly draftKey: string | null;
   readonly maxAttachmentBytes: number | undefined;
+  readonly onDownload?: (() => void) | undefined;
   readonly onSave: () => void;
   readonly onRemove: (() => void) | null;
 }) {
@@ -625,6 +637,7 @@ export function ZipArchiveView(props: {
                   )}`
               : props.subtitle
           }
+          onDownload={props.onDownload}
           onSave={props.onSave}
           onRemove={props.onRemove}
         />
@@ -658,6 +671,7 @@ export function ZipArchiveView(props: {
               failure={state.failure}
               onLoadAnyway={loadAnyway}
               onRetry={retry}
+              onDownload={props.onDownload}
               onSave={props.onSave}
             />
           )}

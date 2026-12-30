@@ -1,3 +1,4 @@
+import { playbackUrl as sharedPlaybackUrl } from "../../lib/videoRanges";
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import * as Dialog from "./Dialog";
 import { requireNativeModule } from "expo";
@@ -103,7 +104,8 @@ function NativeVideoPreview(props: {
           ? await loadLocalAttachmentPreview(localAttachment, controller.signal)
           : null;
       if (localAttachment !== null && !file) return;
-      const uri = file?.uri ?? (await resolvePlaybackUrl());
+      const uri =
+        file?.uri ?? (await sharedPlaybackUrl(await resolvePlaybackUrl(), controller.signal));
       if (controller.signal.aborted) {
         file?.dispose();
         return;

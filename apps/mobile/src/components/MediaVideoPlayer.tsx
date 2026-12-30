@@ -13,6 +13,7 @@ import { useMediaActions } from "../state/mediaActions";
 import { fitVideoFrame } from "../lib/videoFrameFit";
 import { loadVideoThumbnail } from "../lib/videoThumbnails";
 import { type MediaActionsSource } from "../lib/mediaActionsSource";
+import { playbackUrl } from "../lib/videoRanges";
 import { useMediaVideoPlayback } from "../lib/useMediaVideoPlayback";
 import { MediaActionsMenu } from "./MediaActionsMenu";
 import { createAudioPlaybackSession } from "../lib/audioSession";
@@ -81,7 +82,9 @@ function LoadedMediaVideo(props: {
     if (uri === null) throw new Error("Video unavailable");
     playback.pause();
     previousPlaybackRequested.current = false;
-    await player.replaceAsync({ uri, contentType: "progressive" });
+    const playbackUri = await playbackUrl(uri, signal);
+    if (signal.aborted) return;
+    await player.replaceAsync({ uri: playbackUri, contentType: "progressive" });
     if (!signal.aborted && props.playRequested) await playIfUninterrupted();
   });
 

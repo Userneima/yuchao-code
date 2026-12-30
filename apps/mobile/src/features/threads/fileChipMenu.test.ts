@@ -15,6 +15,26 @@ describe("resolveFileChipTarget", () => {
 describe("file chip downloads", () => {
   const threadId = ThreadId.make("thread-1");
 
+  it("offers downloads alongside sharing without requiring a previewable extension", () => {
+    const target = resolveFileChipTarget("data/model.bin", "/repo")!;
+    expect(fileChipMenu(target).actions.map((action) => action.id)).toEqual(
+      expect.arrayContaining(["download", "save"]),
+    );
+    expect(
+      fileChipMenu(target, undefined, undefined, false).actions.map((action) => action.id),
+    ).toEqual(["copy-full-path", "copy-relative-path", "open-file"]);
+    expect(fileChipShareSource(target, threadId)).toEqual({
+      name: "model.bin",
+      mimeType: "application/octet-stream",
+      resource: {
+        _tag: "media-file",
+        threadId,
+        path: "/repo/data/model.bin",
+        disposition: "attachment",
+      },
+    });
+  });
+
   it.each([
     [
       "/tmp/maria-counter/maria-counter-final.mp4",
@@ -27,7 +47,9 @@ describe("file chip downloads", () => {
       id: "save",
       title: "Save or share",
     });
-    expect(fileChipMenu(target, undefined, () => "video").actions).toEqual(
+    const actions = fileChipMenu(target, undefined, () => "video").actions;
+    expect(actions.some((action) => action.id === "download")).toBe(false);
+    expect(actions).toEqual(
       expect.arrayContaining([
         { id: "save-to-library", title: "Save video" },
         { id: "save", title: "Share" },

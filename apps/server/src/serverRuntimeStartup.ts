@@ -23,6 +23,10 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
+import * as Schedule from "effect/Schedule";
+import * as Stream from "effect/Stream";
+import * as Option from "effect/Option";
+import { OrchestrationEventStore } from "./persistence/OrchestrationEventStore.ts";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
@@ -461,6 +465,7 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
   const lifecycleEvents = yield* ServerLifecycleEvents.ServerLifecycleEvents;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
+  const events = yield* OrchestrationEventStore;
   const random = yield* SecureRandom.SecureRandom;
   const launcher = yield* ServiceLauncherClient.ServiceLauncherClient;
 
@@ -576,6 +581,67 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
       ).pipe(Effect.map((targets): AutoBootstrapWelcomeTargets => targets)),
     });
     yield* Effect.logInfo("V2 orchestration recovery completed", recovery);
+    if (serverSettings.reconcileThreadGroups) {
+      const sweep = serverSettings.reconcileThreadGroups(environment.environmentId);
+      const warn = (cause: unknown) =>
+        Effect.logWarning("Could not reconcile sidebar thread groups", { cause });
+      // Establish project ownership before accepting writes. Replay any move committed while activation is parked.
+      let cursor = yield* Effect.option(events.latestApplicationSequence);
+      yield* sweep.pipe(
+        Effect.catch((cause) => {
+          cursor = Option.none();
+          return warn(cause);
+        }),
+      );
+      const watchGroups = Effect.gen(function* () {
+        const initial = cursor;
+        cursor = Option.none();
+        const afterSequence = Option.isSome(initial)
+          ? initial.value
+          : yield* events.latestApplicationSequence;
+        if (Option.isNone(initial)) yield* sweep;
+        yield* events
+          .streamProjectedApplicationEvents({
+            afterSequence,
+            filter: (row) =>
+              "event" in row
+                ? row.event.type === "thread.deleted" ||
+                  row.event.type === "thread.metadata-updated"
+                : row.type === "project.deleted",
+            project: (row) => row,
+          })
+          .pipe(
+            Stream.runForEach((row) =>
+              Effect.gen(function* () {
+                if (!("event" in row)) {
+                  if (row.type === "project.deleted") yield* sweep;
+                  return;
+                }
+                const event = row.event;
+                if (event.type !== "thread.deleted" && event.type !== "thread.metadata-updated")
+                  return;
+                const key = environment.environmentId + ":" + event.threadId;
+                const groups = (yield* serverSettings.getSettings).sidebarThreadGroups;
+                if (
+                  groups?.some(
+                    (group) =>
+                      (event.type === "thread.deleted" ||
+                        group.projectId !== event.payload.projectId) &&
+                      group.threadKeys.includes(key),
+                  )
+                )
+                  yield* sweep;
+              }),
+            ),
+          );
+      });
+      yield* forkParked(
+        watchGroups.pipe(
+          Effect.tapError(warn),
+          Effect.retry({ schedule: Schedule.spaced("10 seconds") }),
+        ),
+      );
+    }
     // Runs after activation: the status check fetches every enabled project's
     // remote, and awaiting it here held command readiness for that long.
     const projectStore = yield* ProjectStore.ProjectStoreV2;

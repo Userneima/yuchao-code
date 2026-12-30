@@ -15,11 +15,18 @@ import {
 import {
   initialWorkspaceTabsState,
   workspaceTabsReducer,
+  workspaceUsesColumns,
   type WorkspaceTab,
   type WorkspaceTabsState,
 } from "./workspace-tabs-state";
 
 describe("workspace root navigation", () => {
+  it("keeps downloads on one page without search or a detail column", () => {
+    const state = initialWorkspaceTabsState("downloads");
+    expect(workspaceUsesColumns(state.selectedTab)).toBe(false);
+    expect(workspaceTabsReducer(state, { type: "search" })).toBe(state);
+    expect(workspaceUsesColumns(state.selectedTab, true)).toBe(true);
+  });
   it("retains separate queries and positions across tabs, and cancels only the current search", () => {
     let state = initialWorkspaceTabsState();
     state = workspaceTabsReducer(state, { type: "scroll", tab: "threads", offset: 640 });
@@ -167,7 +174,7 @@ vi.mock("../adaptive-workspace-context", () => ({
   useAdaptiveWorkspaceLayout: () => ({ openWorkspaceTab: mocks.openWorkspaceTab }),
 }));
 vi.mock("./navigation-tabs", () => ({
-  useEnabledNavigationTabs: () => ["threads", "pullRequests", "usage"],
+  useEnabledNavigationTabs: () => ["threads", "downloads", "pullRequests", "usage"],
 }));
 vi.mock("./WorkspaceTabsContext", async () => {
   const { createContext, useContext } = await import("react");
@@ -254,17 +261,20 @@ function pressBack() {
   return [...mocks.backListeners].reverse().some((listener) => listener());
 }
 
-it("Back from the Pulls tab returns to Threads instead of leaving the app", async () => {
-  using _actEnvironment = setup(false, false, selected("pullRequests"));
-  const opened: string[] = [];
-  mocks.openWorkspaceTab = (tab) => opened.push(tab);
-  const root = createRoot(document.createElement("div"));
-  using _root = { [Symbol.dispose]: () => act(() => root.unmount()) };
-  await act(async () => root.render(createElement(WorkspaceRootScreen)));
+it.each(["pullRequests", "downloads"] as const)(
+  "Back from %s returns to Threads instead of leaving the app",
+  async (tab) => {
+    using _actEnvironment = setup(false, false, selected(tab));
+    const opened: string[] = [];
+    mocks.openWorkspaceTab = (tab) => opened.push(tab);
+    const root = createRoot(document.createElement("div"));
+    using _root = { [Symbol.dispose]: () => act(() => root.unmount()) };
+    await act(async () => root.render(createElement(WorkspaceRootScreen)));
 
-  expect(pressBack()).toBe(true);
-  expect(opened).toEqual(["threads"]);
-});
+    expect(pressBack()).toBe(true);
+    expect(opened).toEqual(["threads"]);
+  },
+);
 
 it("aligns split-view floating compose FAB with listPaneWidth and avoids doubling bottomClearance when nested disabled", async () => {
   using _actEnvironment = setup(true, true, selected("usage"));

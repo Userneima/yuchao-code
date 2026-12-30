@@ -1,8 +1,9 @@
 import type { DownloadProgress } from "expo-file-system";
 import { useSyncExternalStore } from "react";
-import type { MediaActionsSource } from "../lib/mediaActionsSource";
+export { videoSaveKey } from "../lib/mediaActionsSource";
 
-type VideoSave =
+export { useActiveDownloadCount } from "./downloadHistory";
+export type VideoSave =
   | { phase: "download"; progress: DownloadProgress; stalled: boolean; cancel: () => void }
   | { phase: "library" | "saved" | "cancelled" }
   | { phase: "failed"; reason: string };
@@ -10,16 +11,6 @@ type VideoSave =
 const saves = new Map<string, VideoSave>();
 const listeners = new Map<string, Set<() => void>>();
 const recent = new Set<string>();
-
-export function videoSaveKey(source: MediaActionsSource): string {
-  return JSON.stringify(
-    "resource" in source
-      ? [source.environmentId, source.threadId, source.resource]
-      : "uri" in source
-        ? ["uri", source.uri]
-        : ["uri", source.attachment.fileUri],
-  );
-}
 
 function publish(key: string, state: VideoSave) {
   saves.set(key, state);
@@ -63,9 +54,14 @@ export async function runVideoSave(
   ) => Promise<{ uri: string; dispose: () => void } | null>,
   write: (uri: string) => Promise<void>,
   failure: (error: unknown) => string,
+  history: { update: (state: VideoSave) => void },
 ) {
   const existing = saves.get(key);
   if (existing?.phase === "download" || existing?.phase === "library") return;
+  const report = (state: VideoSave) => {
+    history.update(state);
+    publish(key, state);
+  };
   const controller = new AbortController();
   const { signal } = controller;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -76,7 +72,7 @@ export async function runVideoSave(
     downloading = false;
     clearTimeout(timer);
     controller.abort();
-    publish(key, { phase: "cancelled" });
+    report({ phase: "cancelled" });
   };
   const advance = (event: DownloadProgress) => {
     // Expo can bridge native Int64 counts as BigInt despite the number types.
@@ -87,9 +83,9 @@ export async function runVideoSave(
     if (!downloading || progress.bytesWritten <= written) return;
     written = progress.bytesWritten;
     clearTimeout(timer);
-    publish(key, { phase: "download", progress, stalled: false, cancel });
+    report({ phase: "download", progress, stalled: false, cancel });
     timer = setTimeout(() => {
-      if (downloading) publish(key, { phase: "download", progress, stalled: true, cancel });
+      if (downloading) report({ phase: "download", progress, stalled: true, cancel });
     }, 15_000);
   };
   advance({ bytesWritten: 0, totalBytes: -1 });
@@ -98,19 +94,19 @@ export async function runVideoSave(
     downloading = false;
     clearTimeout(timer);
     if (!file) {
-      if (!signal.aborted) publish(key, { phase: "failed", reason: failure(null) });
+      if (!signal.aborted) report({ phase: "failed", reason: failure(null) });
       return;
     }
     try {
       if (signal.aborted) return;
-      publish(key, { phase: "library" });
+      report({ phase: "library" });
       await write(file.uri);
-      publish(key, { phase: "saved" });
+      report({ phase: "saved" });
     } finally {
       file.dispose();
     }
   } catch (error) {
-    if (!signal.aborted) publish(key, { phase: "failed", reason: failure(error) });
+    if (!signal.aborted) report({ phase: "failed", reason: failure(error) });
   } finally {
     downloading = false;
     clearTimeout(timer);

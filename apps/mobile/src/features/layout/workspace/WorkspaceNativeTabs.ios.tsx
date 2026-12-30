@@ -1,3 +1,5 @@
+import { PHONE_VISIBLE_TAB_CAPACITY } from "./navigation-tab-order";
+import { useActiveDownloadCount } from "../../../state/videoSaves";
 import { useGT, useMessages } from "gt-react-native";
 import {
   WORKSPACE_TAB_LABELS,
@@ -163,8 +165,9 @@ export function WorkspaceNativeTabs(props: {
   const m = useMessages();
   const workspace = useWorkspaceTabs()!;
   const order = useEnabledNavigationTabs();
-  const primaryTabs = order.slice(0, 4);
-  const overflow = order[4];
+  const downloadCount = useActiveDownloadCount();
+  const primaryTabs = order.slice(0, PHONE_VISIBLE_TAB_CAPACITY);
+  const overflow = order[PHONE_VISIBLE_TAB_CAPACITY];
   const selectTab = useSelectWorkspaceTab();
   const [provenance, setProvenance] = useState(0);
   const systemTabBar = useSystemWorkspaceTabBar();
@@ -245,6 +248,11 @@ export function WorkspaceNativeTabs(props: {
                 key={slot}
                 screenKey={slot}
                 title=""
+                badgeValue={
+                  !settings && tab === "downloads" && downloadCount > 0
+                    ? String(downloadCount)
+                    : undefined
+                }
                 tabBarItemAccessibilityLabel={
                   settings ? gt`Settings` : m(WORKSPACE_TAB_LABELS[tab])
                 }

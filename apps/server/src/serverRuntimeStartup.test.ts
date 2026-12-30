@@ -19,6 +19,8 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Ref from "effect/Ref";
 import * as Layer from "effect/Layer";
+import * as Stream from "effect/Stream";
+import { OrchestrationEventStore } from "./persistence/OrchestrationEventStore.ts";
 import * as Path from "effect/Path";
 
 import * as GitVcsDriver from "./vcs/GitVcsDriver.ts";
@@ -128,7 +130,12 @@ it.effect.each([
           }),
       }),
       Layer.mock(BackgroundPolicy.BackgroundPolicy)({}),
+      Layer.mock(OrchestrationEventStore)({
+        latestApplicationSequence: Effect.succeed(5),
+        streamProjectedApplicationEvents: () => Stream.empty,
+      }),
       Layer.mock(ServerSettings.ServerSettingsService)({
+        reconcileThreadGroups: () => Effect.void,
         start: Effect.void,
         getSettings: Effect.succeed({
           ...DEFAULT_SERVER_SETTINGS,

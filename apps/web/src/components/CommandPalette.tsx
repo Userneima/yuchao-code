@@ -133,6 +133,7 @@ import { serverEnvironment } from "../state/server";
 import { threadEnvironment } from "../state/threads";
 import { readEnvironmentScope, useEnvironmentScope } from "~/state/session";
 import { sourceControlEnvironment } from "../state/sourceControl";
+import { useLegacyThreadGroupMove } from "../hooks/useLegacyThreadGroupMove";
 import { useAtomCommand } from "../state/use-atom-command";
 import { useOrchestrationCommand } from "../state/use-orchestration-command";
 import { useAtomQueryRunner } from "../state/use-atom-query-runner";
@@ -513,6 +514,7 @@ function OpenCommandPaletteDialog(props: {
     setHighlightedItemValue(null);
   }
   const clientSettings = useClientSettings(selectCommandPaletteClientSettings);
+  const beginGroupMove = useLegacyThreadGroupMove();
   const moveWorkspace = useAtomCommand(projectEnvironment.moveThreadWorkspace, {
     reportFailure: false,
   });
@@ -2355,6 +2357,7 @@ function OpenCommandPaletteDialog(props: {
       workspaceFolderSubmitting.current = true;
       setWorkspaceFolderPending(true);
       setWorkspaceFolderError(null);
+      const detach = beginGroupMove(workspaceFolder.thread);
       const result = await moveWorkspace({
         environmentId: workspaceFolder.thread.environmentId,
         input: {
@@ -2381,6 +2384,7 @@ function OpenCommandPaletteDialog(props: {
         }
         return;
       }
+      detach?.(result.value.projectId);
       toastManager.add({
         type: "success",
         title:

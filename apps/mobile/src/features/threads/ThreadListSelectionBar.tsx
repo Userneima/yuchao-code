@@ -20,7 +20,7 @@ import type { SnoozePresetSetting } from "@t3tools/contracts/settings";
 import {
   namedThreadGroupForKey,
   singleEnvironmentIdForThreadKeys,
-  threadGroupEnvironmentId,
+  selectableNamedThreadGroups,
   threadKeyEnvironmentId,
   type NamedThreadGroup,
   type NamedThreadGroupEdit,
@@ -279,13 +279,23 @@ export function useThreadListSelection(input: {
     .map(threadSelectionKey)
     .filter((key) => namedThreadGroupForKey(threadGroups, key) !== undefined);
   const selectedEnvId = singleEnvironmentIdForThreadKeys(activeSelectedKeys);
+  const selectedProjectId = selectedThreads[0]?.projectId;
   const canCreateOrAdd =
+    selectedProjectId !== undefined &&
+    selectedThreads.every((thread) => thread.projectId === selectedProjectId) &&
+    activeSelectedKeys.length === selectedThreads.length &&
     Boolean(input.onEditThreadGroups) &&
     selectedEnvId !== null &&
     (input.canEditThreadGroupEnvironment?.(selectedEnvId) ?? true);
-  const eligibleGroups = canCreateOrAdd
-    ? threadGroups.filter((group) => threadGroupEnvironmentId(group) === selectedEnvId)
-    : [];
+  const eligibleGroups =
+    canCreateOrAdd && input.activeThreadKeys
+      ? selectableNamedThreadGroups(
+          threadGroups,
+          selectedEnvId,
+          selectedProjectId,
+          input.activeThreadKeys,
+        )
+      : [];
   const removableGroupedKeys = input.onEditThreadGroups
     ? groupedSelectedKeys.filter(
         (key) => input.canEditThreadGroupEnvironment?.(threadKeyEnvironmentId(key)) ?? true,
@@ -299,6 +309,7 @@ export function useThreadListSelection(input: {
       type: "create",
       id: uuidv4(),
       name,
+      projectId: selectedProjectId,
       threadKeys: activeSelectedKeys,
     });
     if (saved) cancelSelection();
@@ -308,6 +319,7 @@ export function useThreadListSelection(input: {
     const saved = await input.onEditThreadGroups({
       type: "add",
       id: groupId,
+      projectId: selectedProjectId,
       threadKeys: activeSelectedKeys,
     });
     if (saved) cancelSelection();

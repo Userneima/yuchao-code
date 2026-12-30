@@ -1546,6 +1546,7 @@ export const CloudSpeechCredentials = Schema.Struct({
 });
 
 export const SidebarThreadGroup = Schema.Struct({
+  projectId: Schema.optionalKey(TrimmedNonEmptyString),
   id: TrimmedNonEmptyString,
   name: TrimmedNonEmptyString,
   threadKeys: Schema.Array(TrimmedNonEmptyString),
@@ -1558,7 +1559,7 @@ function decodeSidebarThreadGroups(values: ReadonlyArray<unknown>): SidebarThrea
   const groups: SidebarThreadGroup[] = [];
   for (const entry of values) {
     if (!entry || typeof entry !== "object") continue;
-    const { id, name, threadKeys } = entry as Record<string, unknown>;
+    const { id, name, threadKeys, projectId } = entry as Record<string, unknown>;
     if (typeof id !== "string" || typeof name !== "string" || !Array.isArray(threadKeys)) continue;
     const trimmedId = id.trim();
     const trimmedName = name.trim();
@@ -1573,7 +1574,12 @@ function decodeSidebarThreadGroups(values: ReadonlyArray<unknown>): SidebarThrea
     }
     if (keys.length === 0) continue;
     claimedIds.add(trimmedId);
-    groups.push({ id: trimmedId, name: trimmedName, threadKeys: keys });
+    groups.push({
+      id: trimmedId,
+      name: trimmedName,
+      threadKeys: keys,
+      ...(typeof projectId === "string" && projectId.trim() ? { projectId: projectId.trim() } : {}),
+    });
   }
   return groups;
 }

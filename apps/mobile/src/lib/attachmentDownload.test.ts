@@ -8,6 +8,7 @@ const mocks = vi.hoisted(() => ({
   share: vi.fn(),
   shareFromSource: vi.fn(),
   available: vi.fn(),
+  present: vi.fn(),
   open: vi.fn(),
   uuid: vi.fn(),
 }));
@@ -61,7 +62,9 @@ vi.mock("expo-file-system", () => {
   return { Directory, File, Paths: { cache: "file:///cache" } };
 });
 
-vi.mock("expo", () => ({ requireNativeModule: () => ({ openFile: mocks.open }) }));
+vi.mock("expo", () => ({
+  requireNativeModule: () => ({ openFile: mocks.open, presentFile: mocks.present }),
+}));
 
 vi.mock("expo-sharing", () => ({
   isAvailableAsync: mocks.available,
@@ -75,6 +78,7 @@ import {
   downloadAndShareAttachment,
   downloadAttachmentForPreview,
   shareLocalAttachment,
+  handoffDownloadedFile,
 } from "./attachmentDownload";
 import { isForegroundHandoffActive } from "./foreground-handoff";
 
@@ -179,4 +183,22 @@ describe("attachment preview files", () => {
     expect(mocks.download).not.toHaveBeenCalled();
     expect(mocks.deleted).not.toHaveBeenCalled();
   });
+});
+
+it("hands the persisted file directly to Quick Look, Android and sharing", async () => {
+  const uri = "file:///documents/t3-downloads/id/report.pdf";
+  mocks.available.mockResolvedValue(true);
+  mocks.uuid.mockReturnValue("preview-id");
+  for (const action of ["quick-look", "view", "share"] as const) {
+    await handoffDownloadedFile(uri, input.attachment, action);
+  }
+  expect(mocks.present).toHaveBeenCalledWith(uri, "report.pdf", "", "preview-id");
+  expect(mocks.open).toHaveBeenCalledWith(uri, "application/pdf");
+  expect(mocks.share).toHaveBeenCalledWith(
+    uri,
+    expect.objectContaining({ mimeType: "application/pdf" }),
+  );
+  expect(mocks.copy).not.toHaveBeenCalled();
+  expect(mocks.download).not.toHaveBeenCalled();
+  expect(isForegroundHandoffActive()).toBe(false);
 });

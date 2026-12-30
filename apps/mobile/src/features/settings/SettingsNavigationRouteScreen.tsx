@@ -6,6 +6,8 @@ import { useAdaptiveWorkspaceLayout } from "../layout/adaptive-workspace-context
 import { Platform, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 import {
+  PHONE_VISIBLE_TAB_CAPACITY,
+  isSharedSlotTab,
   moveNavigationTab,
   navigationCustomizationAvailable,
   toggleNavigationTabVisibility,
@@ -34,12 +36,15 @@ export function SettingsNavigationRouteScreen() {
   const insets = useSafeAreaInsets();
   const order = useNavigationTabOrder();
   const { layout } = useAdaptiveWorkspaceLayout();
-  const capacity = Platform.OS === "android" && layout.usesSplitView ? 5 : 4;
+  const capacity =
+    Platform.OS === "android" && layout.usesSplitView ? 5 : PHONE_VISIBLE_TAB_CAPACITY;
   const enabled = useEnabledNavigationTabs();
   const preferences = useAtomValue(mobilePreferencesAtom);
   const hidden = resolveHiddenNavigationTabs(
     AsyncResult.isSuccess(preferences) ? preferences.value.hiddenNavigationTabs : undefined,
   );
+  const slot = (tab: (typeof order)[number]) =>
+    isSharedSlotTab(tab) ? enabled.findIndex(isSharedSlotTab) : enabled.indexOf(tab);
   const customizable = navigationCustomizationAvailable();
   const ready = AsyncResult.isSuccess(preferences) && !preferences.waiting;
   const save = useAtomCommand(saveMobilePreferences);
@@ -52,7 +57,7 @@ export function SettingsNavigationRouteScreen() {
       >
         <Text className="px-2 text-sm text-foreground-muted">
           {customizable
-            ? gt`Phones show the first four enabled sections; Android tablet rails show all enabled sections. Remaining sections appear at the top of Settings. Hidden sections appear only here. Settings always stays last. Saved on this device.`
+            ? gt`Phones show the first three enabled sections. Android tablet rails show all enabled sections. Remaining sections appear at the top of Settings. Pull requests and issues share a tab. Settings stays last. Saved on this device.`
             : gt`Choose which links appear in navigation. Settings always stays visible. Saved on this device.`}
         </Text>
         <SettingsSection title={customizable ? gt`Tab order` : gt`Navigation entries`}>
@@ -74,8 +79,8 @@ export function SettingsNavigationRouteScreen() {
                       ? gt({ context: "navigation tab visibility status" })`Hidden`
                       : !customizable
                         ? gt`Enabled`
-                        : enabled.indexOf(tab) >= 0 && enabled.indexOf(tab) < capacity
-                          ? gt`Tab ${{ position: enabled.indexOf(tab) + 1 }}`
+                        : slot(tab) >= 0 && slot(tab) < capacity
+                          ? gt`Tab ${{ position: slot(tab) + 1 }}`
                           : gt`In Settings`}
                   </Text>
                 </View>

@@ -695,6 +695,43 @@ it.layer(
 });
 
 describe("video asset byte ranges", () => {
+  it.effect(
+    "identifies the same bytes across ranges but invalidates same-size in-place changes",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const directory = yield* fs.makeTempDirectoryScoped({ prefix: "t3-video-revision-" });
+        const target = path.join(directory, "video.mp4");
+        yield* fs.writeFileString(target, "abcd");
+        const canonical = yield* fs.realPath(target);
+        const revision = (range: string) =>
+          Effect.gen(function* () {
+            const file = yield* openMediaFile(canonical);
+            if (!file) throw new Error("Missing fixture");
+
+            const response = HttpServerResponse.toWeb(
+              yield* assetFileResponse({ path: canonical, file, mimeType: "video/mp4" }, range),
+            );
+            expect(response.status).toBe(206);
+            yield* Effect.promise(() => response.arrayBuffer());
+            return response.headers.get("x-t3-video-revision");
+          });
+        const fixed = DateTime.toDateUtc(DateTime.makeUnsafe("2026-01-01T00:00:00.000Z"));
+        yield* fs.utimes(target, fixed, fixed);
+        const first = yield* revision("bytes=0-0");
+        expect(first).toMatch(/^[a-f0-9]{64}$/);
+        expect(yield* revision("bytes=2-3")).toBe(first);
+        const pending = HttpServerResponse.toWeb(
+          yield* assetFileResponse({ path: canonical, mimeType: "video/mp4" }, "bytes=0-3"),
+        );
+        expect(pending.headers.get("x-t3-video-revision")).toBe(first);
+        yield* fs.writeFileString(target, "efgh");
+        yield* fs.utimes(target, fixed, fixed);
+        expect(yield* Effect.promise(() => pending.text())).toBe("abcd");
+        expect(yield* revision("bytes=0-0")).not.toBe(first);
+      }).pipe(Effect.scoped, Effect.provide(layerFileResponse)),
+  );
   it.effect("streams exactly the requested bytes and leaves full downloads intact", () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;

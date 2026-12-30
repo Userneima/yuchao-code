@@ -1,3 +1,5 @@
+import { PHONE_VISIBLE_TAB_CAPACITY } from "./navigation-tab-order";
+
 // Keep the native drawing inset out of the visible size and edge margins.
 export const FLOATING_TABS = { edge: 16, bottom: 6, gap: 12, shadow: 8 };
 
@@ -17,12 +19,14 @@ export function floatingTabsComposePosition(bottomInset: number, size: number, p
 }
 
 export function floatingTabsMetrics(
-  count: number,
+  availableCount: number,
   scale: number,
   fabSize: number,
   paneWidth?: number,
   fillWidth = false,
 ) {
+  // Callers measuring the sidebar include overflow entries. Only visible tabs and Settings occupy space.
+  const count = Math.min(availableCount, PHONE_VISIBLE_TAB_CAPACITY + 1);
   const unit = Math.max(1, scale);
   const spacing = 2 * FLOATING_TABS.edge + FLOATING_TABS.gap;
   // Share width evenly when space is tight, retaining Android's 48dp touch target.

@@ -11,14 +11,17 @@ import {
 } from "@t3tools/contracts";
 import {
   editNamedThreadGroups,
+  namedThreadGroupForKey,
+  reconcileNamedThreadGroups,
   filterNamedThreadGroupsForEnvironment,
   mergeEnvironmentNamedThreadGroups,
   replaceEnvironmentNamedThreadGroups,
   sameNamedThreadGroups,
+  threadKeyEnvironmentId,
   type NamedThreadGroup,
   type NamedThreadGroupEdit,
 } from "@t3tools/shared/threadGrouping";
-import { AsyncResult } from "effect/reactivity";
+import { AsyncResult, Atom } from "effect/reactivity";
 import { useGT, useMessages } from "gt-react-native";
 import { useCallback, useMemo } from "react";
 
@@ -27,11 +30,33 @@ import { scopedThreadKey } from "../../lib/scopedEntities";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { useEnvironments } from "../../state/environments";
 import { mobilePreferencesAtom, saveMobilePreferences } from "../../state/preferences";
-import { environmentPresentations } from "../../state/presentation";
+import { threadListEnvironmentsAtom, environmentPresentations } from "../../state/presentation";
 import { serverEnvironment } from "../../state/server";
 import { readEnvironmentScope, useEnvironmentsWithScope } from "../../state/session";
-import { searchThreadShellsAtom, threadEnvironment } from "../../state/threads";
+import {
+  environmentThreadShells,
+  searchThreadShellsAtom,
+  threadEnvironment,
+} from "../../state/threads";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { queuedThreadKeysAtom } from "../../state/use-thread-outbox";
+import {
+  activeThreadGroupKeys,
+  removeMovedLegacyMember,
+  canApplyThreadGroupEdit,
+  projectThreadGroups,
+  threadGroupProjects,
+} from "./thread-group-scope";
+
+const threadGroupProjectsAtom = Atom.make((get) =>
+  threadGroupProjects(get(environmentThreadShells.quietThreadShellsAtom)),
+).pipe(
+  Atom.withEquality((a: ReadonlyMap<string, string>, b: ReadonlyMap<string, string>) => {
+    if (a.size !== b.size) return false;
+    for (const [key, id] of a) if (b.get(key) !== id) return false;
+    return true;
+  }),
+);
 
 export function useThreadListV2ShelfPreferences() {
   const gt = useGT();
@@ -97,13 +122,17 @@ export function useThreadListV2ShelfPreferences() {
     })),
   );
   const localThreadGroups = loaded ? preferencesResult.value.sidebarThreadGroups : undefined;
+  const projects = useAtomValue(threadGroupProjectsAtom);
   const threadGroups: readonly NamedThreadGroup[] = useMemo(
     () =>
-      mergeEnvironmentNamedThreadGroups({
-        environmentGroups: JSON.parse(serverThreadGroupsJson),
-        localGroups: localThreadGroups ?? [],
-      }),
-    [localThreadGroups, serverThreadGroupsJson],
+      projectThreadGroups(
+        mergeEnvironmentNamedThreadGroups({
+          environmentGroups: JSON.parse(serverThreadGroupsJson),
+          localGroups: localThreadGroups ?? [],
+        }),
+        projects,
+      ),
+    [localThreadGroups, serverThreadGroupsJson, projects],
   );
   const collapsedThreadGroupIdsList = loaded
     ? preferencesResult.value.collapsedThreadGroupIds
@@ -116,7 +145,7 @@ export function useThreadListV2ShelfPreferences() {
     (envId: string | null): boolean => {
       if (envId === null) return false;
       const env = environments.find((item) => item.environmentId === envId);
-      if (!env) return true;
+      if (!env?.serverConfig) return false;
       return writableEnvironmentIds.has(env.environmentId);
     },
     [environments, writableEnvironmentIds],
@@ -166,11 +195,9 @@ export function useThreadListV2ShelfPreferences() {
       }
       return false;
     }
-    saveThreadGroupEdit(edit);
-    return true;
+    return saveThreadGroupEdit(edit, linked.length ? planThreadGroupEdit(edit) : plan);
   };
-  /** The edit applied to the latest groups, or null when they are not loaded or may not be written. */
-  const planThreadGroupEdit = (edit: NamedThreadGroupEdit) => {
+  const readLatestGroups = () => {
     const latestPrefs = appAtomRegistry.get(mobilePreferencesAtom);
     if (!AsyncResult.isSuccess(latestPrefs)) return null;
     const latestPresentationById = appAtomRegistry.get(environmentPresentations.presentationsAtom);
@@ -180,51 +207,85 @@ export function useThreadListV2ShelfPreferences() {
         serverConfig: presentation.serverConfig,
       }),
     );
-    const prev = mergeEnvironmentNamedThreadGroups({
+    const raw = mergeEnvironmentNamedThreadGroups({
       environmentGroups: latestEnvs.map((environment) => ({
         environmentId: environment.environmentId,
         groups: environment.serverConfig?.settings.sidebarThreadGroups,
       })),
       localGroups: latestPrefs.value.sidebarThreadGroups ?? [],
     });
-    const next = editNamedThreadGroups(prev, edit);
-    for (const environment of latestEnvs) {
-      const prevForEnv = filterNamedThreadGroupsForEnvironment(prev, environment.environmentId);
-      const nextForEnv = filterNamedThreadGroupsForEnvironment(next, environment.environmentId);
-      if (
-        !sameNamedThreadGroups(prevForEnv, nextForEnv) &&
-        !readEnvironmentScope(environment.environmentId, AuthSettingsWriteScope)
-      ) {
-        return null;
-      }
-    }
-    return { latestEnvs, prev, next };
+    return { latestPrefs, latestEnvs, raw };
   };
-  const saveThreadGroupEdit = (edit: NamedThreadGroupEdit) => {
-    const plan = planThreadGroupEdit(edit);
-    if (plan === null || sameNamedThreadGroups(plan.prev, plan.next)) return;
-    const { latestEnvs, prev, next } = plan;
-    const validIds = new Set(next.map((group) => group.id));
-    const autoExpandId = edit.type === "create" || edit.type === "add" ? edit.id : null;
-    void savePreferences({
-      transform: (current) => ({
-        sidebarThreadGroups: next,
-        collapsedThreadGroupIds: (current.collapsedThreadGroupIds ?? []).filter(
-          (id) => validIds.has(id) && id !== autoExpandId,
-        ),
-      }),
+  /** The edit applied to the latest groups, or null when they are not loaded or may not be written. */
+  const planThreadGroupEdit = (edit: NamedThreadGroupEdit) => {
+    const snapshot = readLatestGroups();
+    if (!snapshot) return null;
+    const { latestPrefs, latestEnvs, raw } = snapshot;
+    const latestProjects = appAtomRegistry.get(threadGroupProjectsAtom);
+    const prev = reconcileNamedThreadGroups(raw, latestProjects);
+    const { settlementEnvironmentIds, snoozeEnvironmentIds } = appAtomRegistry.get(
+      threadListEnvironmentsAtom,
+    );
+    const activeKeys = activeThreadGroupKeys({
+      threads: appAtomRegistry.get(searchThreadShellsAtom),
+      now: new Date().toISOString(),
+      settlementEnvironmentIds,
+      snoozeEnvironmentIds,
+      queuedThreadKeys: appAtomRegistry.get(queuedThreadKeysAtom),
+      workingShelfEnabled:
+        latestPrefs.value.workingShelfEnabled !== false &&
+        latestPrefs.value.boringSidebarEnabled !== true,
     });
-    for (const environment of latestEnvs) {
-      if (!readEnvironmentScope(environment.environmentId, AuthSettingsWriteScope)) continue;
+    if (!canApplyThreadGroupEdit(edit, threadGroups, prev, latestProjects, activeKeys)) return null;
+    const next = editNamedThreadGroups(prev, edit);
+    if (sameNamedThreadGroups(prev, next)) return null;
+    const keys =
+      edit.type === "rename" || edit.type === "delete"
+        ? prev.find((group) => group.id === edit.id)?.threadKeys
+        : edit.threadKeys;
+    if (!keys?.length) return null;
+    const changes = [];
+    for (const id of new Set(keys.map(threadKeyEnvironmentId))) {
+      const environment = latestEnvs.find((env) => env.environmentId === id);
+      if (
+        !environment?.serverConfig ||
+        !readEnvironmentScope(environment.environmentId, AuthSettingsWriteScope)
+      )
+        return null;
       const envId = environment.environmentId;
       const prevForEnv = filterNamedThreadGroupsForEnvironment(prev, envId);
       const nextForEnv = filterNamedThreadGroupsForEnvironment(next, envId);
-      const serverHasField = environment.serverConfig?.settings.sidebarThreadGroups !== undefined;
-      if (
-        serverHasField ? sameNamedThreadGroups(prevForEnv, nextForEnv) : nextForEnv.length === 0
-      ) {
-        continue;
-      }
+      if (!sameNamedThreadGroups(prevForEnv, nextForEnv))
+        changes.push({ envId, prevForEnv, nextForEnv });
+    }
+    return changes.length ? { changes, prev } : null;
+  };
+  const saveThreadGroupEdit = (
+    edit: NamedThreadGroupEdit,
+    plan: ReturnType<typeof planThreadGroupEdit>,
+  ) => {
+    if (plan === null) return false;
+    const { changes } = plan;
+    const removedIds = new Set(
+      changes.flatMap(({ prevForEnv, nextForEnv }) => {
+        const validIds = new Set(nextForEnv.map((group) => group.id));
+        return prevForEnv.filter((group) => !validIds.has(group.id)).map((group) => group.id);
+      }),
+    );
+    const autoExpandId = edit.type === "create" || edit.type === "add" ? edit.id : null;
+    void savePreferences({
+      transform: (current) => ({
+        sidebarThreadGroups: changes.reduce<readonly NamedThreadGroup[]>(
+          (groups, { envId, nextForEnv }) =>
+            replaceEnvironmentNamedThreadGroups(groups, envId, nextForEnv),
+          current.sidebarThreadGroups ?? [],
+        ),
+        collapsedThreadGroupIds: (current.collapsedThreadGroupIds ?? []).filter(
+          (id) => !removedIds.has(id) && id !== autoExpandId,
+        ),
+      }),
+    });
+    for (const { envId, prevForEnv, nextForEnv } of changes) {
       void updateThreadGroupsSettings({
         environmentId: envId,
         input: { patch: { sidebarThreadGroups: nextForEnv } },
@@ -246,6 +307,34 @@ export function useThreadListV2ShelfPreferences() {
         });
       });
     }
+    return true;
+  };
+  const prepareLegacyMove = (key: string) => {
+    const original = namedThreadGroupForKey(readLatestGroups()?.raw ?? [], key);
+    if (!original || original.projectId !== undefined) return;
+    return () => {
+      const snapshot = readLatestGroups();
+      const environment = snapshot?.latestEnvs.find(
+        (env) => env.environmentId === threadKeyEnvironmentId(key),
+      );
+      if (
+        !snapshot ||
+        !environment?.serverConfig ||
+        !readEnvironmentScope(environment.environmentId, AuthSettingsWriteScope)
+      )
+        return;
+      const envId = environment.environmentId;
+      const prevForEnv = filterNamedThreadGroupsForEnvironment(snapshot.raw, envId);
+      const nextForEnv = removeMovedLegacyMember(prevForEnv, key, original);
+      if (!nextForEnv) return;
+      saveThreadGroupEdit(
+        { type: "remove-threads", threadKeys: [key] },
+        {
+          prev: snapshot.raw,
+          changes: [{ envId, prevForEnv, nextForEnv }],
+        },
+      );
+    };
   };
   const toggleThreadGroupCollapsed = (groupId: string) => {
     if (!loaded) return;
@@ -346,6 +435,7 @@ export function useThreadListV2ShelfPreferences() {
     collapsedThreadGroupIds,
     canEditThreadGroupEnvironment,
     editThreadGroups,
+    prepareLegacyMove,
     toggleThreadGroupCollapsed,
     projectFoldersByActivity: byActivity,
     setProjectFolderOrder,

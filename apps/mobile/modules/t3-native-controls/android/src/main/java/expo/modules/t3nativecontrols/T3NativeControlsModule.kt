@@ -22,6 +22,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 
 class T3NativeControlsModule : Module() {
+  private val rangeCache = lazy {
+    T3VideoRanges(checkNotNull(appContext.reactContext).cacheDir)
+  }
+  private val videoRanges by rangeCache
   private var filePreviewPromise: Promise? = null
 
   @Suppress("TooGenericExceptionCaught") // Clear the pending promise before rethrowing.
@@ -51,6 +55,20 @@ class T3NativeControlsModule : Module() {
     }
 
     AsyncFunction("signDpop") { key: ByteArray, input: ByteArray -> T3DpopKeys.sign(key, input) }
+
+    OnDestroy {
+      if (rangeCache.isInitialized()) videoRanges.closeAll()
+    }
+
+    AsyncFunction("openVideoRanges").Coroutine { uri: String, save: Boolean ->
+      withContext(Dispatchers.IO) { videoRanges.open(uri, save) }
+    }
+    AsyncFunction("advanceVideoRanges").Coroutine { id: String ->
+      withContext(Dispatchers.IO) { videoRanges.advance(id) }
+    }
+    AsyncFunction("closeVideoRanges").Coroutine { id: String ->
+      withContext(Dispatchers.IO) { videoRanges.close(id) }
+    }
 
     AsyncFunction("openFile") { uri: String, mimeType: String, promise: Promise ->
       check(filePreviewPromise == null) { "A document viewer is already open." }

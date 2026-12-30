@@ -6,7 +6,7 @@ import { Button } from "./ui/Button";
 import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import { AsyncResult } from "effect/reactivity";
 import * as Dialog from "./ui/Dialog";
-import type { ComposerContextRecord, EnvironmentId } from "@t3tools/contracts";
+import type { ComposerContextRecord, EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { Pressable, View } from "react-native";
 import { Image } from "expo-image";
 import { useId, useState } from "react";
@@ -18,6 +18,7 @@ import {
 } from "../lib/localAttachmentPreview";
 import { downloadAndShareAttachment } from "../lib/attachmentDownload";
 import { assetImageSource } from "../lib/assetImageSource";
+import { startDownload } from "../state/downloads";
 import { useAssetUrlState, useRefreshAssetUrl } from "../state/assets";
 import { AppText as Text } from "./ui/AppText";
 import { FilePreviewModal } from "./ui/FilePreviewModal";
@@ -26,6 +27,7 @@ import { PresentationSource } from "./ui/NativePresentation";
 export function ComposerContextAttachment(props: {
   record: Extract<ComposerContextRecord, { attachmentId: string }>;
   environmentId?: EnvironmentId;
+  threadId?: ThreadId;
   attachment?: DraftComposerAttachment;
 }) {
   const gt = useGT();
@@ -107,6 +109,22 @@ export function ComposerContextAttachment(props: {
         <Text className="text-foreground-muted">
           {error ?? <T>Attachment unavailable. Reconnect and try again.</T>}
         </Text>
+      ) : null}
+      {remoteEnvironmentId && record.kind === "file" ? (
+        <Button
+          label={gt`Download`}
+          tone="secondary"
+          onPress={() =>
+            startDownload({
+              environmentId: remoteEnvironmentId,
+              ...(props.threadId ? { threadId: props.threadId } : {}),
+              name: record.name,
+              mimeType: record.mimeType,
+              resource: { ...resource, mimeType: record.mimeType },
+            })
+          }
+          fullWidth
+        />
       ) : null}
       <PresentationSource identifier={shareSourceIdentifier}>
         <Button

@@ -16,6 +16,7 @@ import {
   downloadAttachmentForPreview,
 } from "../../lib/attachmentDownload";
 import { mediaLibraryKind, saveToMediaLibrary } from "../../lib/saveToMediaLibrary";
+import { startDownload } from "../../state/downloads";
 import { assetEnvironment } from "../../state/assets";
 import { usePreparedConnection } from "../../state/session";
 import { useAtomQueryRunner } from "../../state/use-atom-query-runner";
@@ -38,11 +39,29 @@ export function useFileChipShare(
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- aborts the in-flight file share download when the component unmounts
   useEffect(() => () => requestRef.current?.abort(), []);
 
-  return (target: FileChipTarget, mode: "share" | "save-to-library" = "share") => {
+  return (target: FileChipTarget, mode: "share" | "save-to-library" | "download" = "share") => {
     const source = fileChipShareSource(target, threadId);
-    if (!source || requestRef.current) return;
+    if (!source) return;
     const libraryKind = mode === "save-to-library" ? mediaLibraryKind(source.mimeType) : null;
     if (mode === "save-to-library" && libraryKind === null) return;
+    if (mode === "download" || libraryKind === "video") {
+      startDownload({ ...source, environmentId, threadId }, undefined, {
+        saved: () => {
+          if (Platform.OS === "android") {
+            const folder = "Movies/T3 Code";
+            ToastAndroid.show(gt`Saved to ${{ folder }}`, ToastAndroid.SHORT);
+          } else if (onSavedToPhotos) onSavedToPhotos();
+          else AccessibilityInfo.announceForAccessibility(m(msg("Saved to Photos")));
+        },
+        failed: (reason) =>
+          Dialog.alert(
+            libraryKind === "video" ? gt`Could not save video` : gt`Download failed`,
+            reason,
+          ),
+      });
+      return;
+    }
+    if (requestRef.current) return;
     const request = new AbortController();
     requestRef.current = request;
     void (async () => {
@@ -70,7 +89,7 @@ export function useFileChipShare(
         if (AsyncResult.isFailure(saved)) throw squashAtomCommandFailure(saved);
         void Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success).catch(() => {});
         if (Platform.OS === "android") {
-          const folder = libraryKind === "video" ? "Movies/T3 Code" : "Pictures/T3 Code";
+          const folder = "Pictures/T3 Code";
           ToastAndroid.show(gt`Saved to ${{ folder }}`, ToastAndroid.SHORT);
         } else if (Platform.OS === "ios") {
           if (onSavedToPhotos) onSavedToPhotos();
@@ -88,11 +107,7 @@ export function useFileChipShare(
       .catch((error: unknown) => {
         if (!request.signal.aborted) {
           Dialog.alert(
-            mode === "save-to-library"
-              ? libraryKind === "video"
-                ? gt`Could not save video`
-                : gt`Could not save image`
-              : gt`Could not share file`,
+            mode === "save-to-library" ? gt`Could not save image` : gt`Could not share file`,
             errorDisplayMessage(error, m) ?? gt`Try again.`,
           );
         }

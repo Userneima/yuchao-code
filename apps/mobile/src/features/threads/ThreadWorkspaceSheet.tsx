@@ -1,3 +1,4 @@
+import { prepareScratchGroupMove } from "./turnThreadIntoProject";
 import { useMoveThreadToProject } from "./useMoveThreadToProject";
 import { useAtomValue } from "@effect/atom-react";
 import { isListedThreadLineage } from "@t3tools/contracts";
@@ -133,7 +134,9 @@ export function ThreadWorkspaceSheet({ route }: StaticScreenProps<WorkspaceTarge
       if (moved && navigation.isFocused()) close();
       return;
     }
+    const detach = prepareScratchGroupMove(thread);
     const result = await move({ environmentId, input: { threadId, target } });
+    if (result._tag === "Success") detach?.(result.value.projectId);
     setPending(false);
     if (result._tag === "Failure") {
       setError(

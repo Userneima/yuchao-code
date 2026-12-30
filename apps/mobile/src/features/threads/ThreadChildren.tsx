@@ -18,6 +18,7 @@ import { AppText as Text } from "../../components/ui/AppText";
 import * as Dialog from "../../components/ui/Dialog";
 import { Menu } from "../../components/ui/Menu";
 import { cn } from "../../lib/cn";
+import { useThreadRowDraftLabel, ThreadRowDraftIcon } from "./thread-row-draft";
 import { copyThreadReference } from "../../lib/copyThreadReference";
 import { scopedThreadKey } from "../../lib/scopedEntities";
 import { appAtomRegistry } from "../../state/atom-registry";
@@ -182,6 +183,8 @@ function ChildThreadRow(
   const { thread, selected, appearance, onSelect, onRename, onArchive, ...swipe } = props;
   const gt = useGT();
   const m = useMessages();
+  const draftLabel = useThreadRowDraftLabel(thread, selected);
+  const accessibilityLabel = draftLabel ? `${thread.title}, ${draftLabel}` : thread.title;
   const canOperate = useAtomValue(
     threadRowPermissionsAtom,
     (permissions) => permissions.get(thread.environmentId)?.canOperateThread === true,
@@ -195,7 +198,7 @@ function ChildThreadRow(
   const archiveLabel = gt({ context: "verb, thread action" })`Archive`;
   const content = (close: () => void) => (
     <Menu
-      accessibilityLabel={thread.title}
+      accessibilityLabel={accessibilityLabel}
       shouldOpenOnLongPress
       actions={[
         { id: "copy", title: gt`Copy thread`, image: "text.bubble" },
@@ -230,6 +233,7 @@ function ChildThreadRow(
     >
       <Pressable
         accessibilityRole="button"
+        accessibilityLabel={accessibilityLabel}
         accessibilityState={{ selected }}
         onPress={() => {
           close();
@@ -237,7 +241,7 @@ function ChildThreadRow(
         }}
         className={cn(
           "min-h-11 flex-row items-center gap-2 rounded-xl px-4 active:bg-subtle",
-          selected && "bg-thread-selected",
+          selected ? "bg-thread-selected" : draftLabel && "bg-warning-foreground/5",
         )}
       >
         <View
@@ -255,6 +259,7 @@ function ChildThreadRow(
         >
           {thread.title}
         </Text>
+        {draftLabel ? <ThreadRowDraftIcon /> : null}
       </Pressable>
     </Menu>
   );

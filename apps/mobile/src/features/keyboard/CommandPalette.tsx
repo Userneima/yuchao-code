@@ -335,6 +335,27 @@ export function CommandPalette(props: {
         run: () => navigation.navigate("AddProject"),
       },
       {
+        key: "downloads",
+        kind: "action",
+        title: gt`Downloads`,
+        searchTerms: ["downloads", "files"],
+        run: () => selectTab("downloads"),
+      },
+      {
+        key: "pullRequests",
+        kind: "action",
+        title: gt`Pull requests`,
+        searchTerms: ["PR"],
+        run: () => selectTab("pullRequests"),
+      },
+      {
+        key: "issues",
+        kind: "action",
+        title: gt({ context: "screen title, list of issues" })`Issues`,
+        searchTerms: ["issues"],
+        run: () => selectTab("issues"),
+      },
+      {
         key: "settings",
         kind: "action",
         title: gt`Open settings`,

@@ -151,6 +151,7 @@ vi.mock("../components/ui/AppActivityIndicator", () => ({ AppActivityIndicator: 
 vi.mock("../components/MediaActionsMenu", () => ({
   MediaActionsMenu: ({ children }: { children?: ReactNode }) => children,
 }));
+vi.mock("../state/downloads", () => ({ startDownload: vi.fn() }));
 vi.mock("../state/mediaActions", () => ({
   useMediaActions: () => videoActions() ?? { sharing: false, actions: [] },
 }));
@@ -187,6 +188,7 @@ vi.mock("../state/projects", () => ({
 vi.mock("../state/server", () => ({ serverEnvironment: {} }));
 vi.mock("../state/session", () => ({
   readEnvironmentScope: () => true,
+  useEnvironmentScope: () => true,
   usePreparedConnection: () => ({ _tag: "Some", value: { httpBaseUrl: "https://example.com" } }),
 }));
 vi.mock("../state/atom-registry", () => ({ appAtomRegistry: {} }));

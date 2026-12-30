@@ -532,7 +532,14 @@ function pruneCollapsedThreadGroupIds(
   collapsedIds: readonly string[],
 ): string[] {
   const validIds = new Set(groups.map((group) => group.id));
-  return collapsedIds.filter((id) => validIds.has(id));
+  // The sidebar can split an old group into project-specific rows before the
+  // host saves the migration. Keep their derived ids while the legacy parent exists.
+  const legacyPrefixes = groups
+    .filter((group) => !group.projectId && group.threadKeys.length > 1)
+    .map((group) => group.id + ":");
+  return collapsedIds.filter(
+    (id) => validIds.has(id) || legacyPrefixes.some((prefix) => id.startsWith(prefix)),
+  );
 }
 
 export function setThreadGroups(state: UiState, groups: readonly NamedThreadGroup[]): UiState {
@@ -564,7 +571,8 @@ export function setThreadGroupCollapsed(
   groupId: string,
   collapsed: boolean,
 ): UiState {
-  if (!state.threadGroups.some((group) => group.id === groupId)) return state;
+  if (collapsed && !pruneCollapsedThreadGroupIds(state.threadGroups, [groupId]).length)
+    return state;
   const isCollapsed = state.collapsedThreadGroupIds.includes(groupId);
   if (isCollapsed === collapsed) return state;
   return {

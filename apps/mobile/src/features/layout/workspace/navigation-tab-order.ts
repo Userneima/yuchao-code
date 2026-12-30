@@ -1,6 +1,13 @@
 import { msg, type Msg } from "gt-react-native";
 
-export const NAVIGATION_TAB_ORDER = ["threads", "pullRequests", "issues", "usage"] as const;
+export const PHONE_VISIBLE_TAB_CAPACITY = 3;
+export const NAVIGATION_TAB_ORDER = [
+  "threads",
+  "downloads",
+  "usage",
+  "pullRequests",
+  "issues",
+] as const;
 /** Built, but left out of the tab bar while workflows are a soft launch on web. */
 type UnlistedTab = "workflows";
 export type NavigationTab = (typeof NAVIGATION_TAB_ORDER)[number] | UnlistedTab;
@@ -38,7 +45,7 @@ export function effectiveHiddenNavigationTabs(
 export function navigationCustomizationAvailable(
   registeredSections: number = NAVIGATION_TAB_ORDER.length - 1,
 ) {
-  return registeredSections > 4;
+  return registeredSections > PHONE_VISIBLE_TAB_CAPACITY;
 }
 
 export const NAVIGATION_TAB_LABELS: Readonly<Record<NavigationTab, string | Msg>> = {
@@ -46,6 +53,7 @@ export const NAVIGATION_TAB_LABELS: Readonly<Record<NavigationTab, string | Msg>
   pullRequests: msg({ context: "navigation tab, pull requests" })`Pulls`,
   issues: msg({ context: "navigation tab, issues from an issue tracker" })`Issues`,
   workflows: msg({ context: "navigation tab, durable workflow runs" })`Workflows`,
+  downloads: msg("Downloads"),
   usage: msg({ context: "navigation tab, provider usage limits" })`Usage`,
 };
 
@@ -56,7 +64,20 @@ function isNavigationTab(value: unknown): value is NavigationTab {
 /** Complete older preferences without losing their order or retaining removed sections. */
 export function resolveNavigationTabOrder(saved?: readonly unknown[]): readonly NavigationTab[] {
   if (!saved?.length) return NAVIGATION_TAB_ORDER;
-  return [...new Set([...saved.filter(isNavigationTab), ...NAVIGATION_TAB_ORDER])];
+  const order = [...new Set(saved.filter(isNavigationTab))];
+  if (!order.length) return NAVIGATION_TAB_ORDER;
+  if (!order.includes("downloads")) {
+    // Older preferences may contain the old default with just the visible shared entry.
+    if (
+      order[0] === "threads" &&
+      order.at(-1) === "usage" &&
+      order.slice(1, -1).every(isSharedSlotTab)
+    )
+      return NAVIGATION_TAB_ORDER;
+    const chats = order.indexOf("threads");
+    order.splice(chats < 0 ? 1 : chats + 1, 0, "downloads");
+  }
+  return [...new Set([...order, ...NAVIGATION_TAB_ORDER])];
 }
 
 export function moveNavigationTab(
@@ -92,13 +113,22 @@ export function enabledNavigationTabs(saved?: readonly unknown[], hidden?: reado
 export function visibleNavigationTabs(
   saved?: readonly unknown[],
   hidden?: readonly unknown[],
-  capacity = 4,
+  capacity = PHONE_VISIBLE_TAB_CAPACITY,
 ) {
   return enabledNavigationTabs(saved, hidden).slice(0, capacity);
 }
 
-export function overflowNavigationTabs(saved?: readonly unknown[], hidden?: readonly unknown[]) {
-  return enabledNavigationTabs(saved, hidden).slice(4);
+export function overflowNavigationTabs(
+  saved?: readonly unknown[],
+  hidden?: readonly unknown[],
+  explicitlyHidden?: readonly unknown[],
+) {
+  const overflow = enabledNavigationTabs(saved, hidden).slice(PHONE_VISIBLE_TAB_CAPACITY);
+  if (!overflow.some(isSharedSlotTab)) return overflow;
+  // Both lists can be opened from Settings, even though only one can occupy their shared tab.
+  return enabledNavigationTabs(saved, explicitlyHidden).filter(
+    (tab) => isSharedSlotTab(tab) || overflow.includes(tab),
+  );
 }
 
 export function selectedNavigationTab(
@@ -106,7 +136,7 @@ export function selectedNavigationTab(
   selected: NavigationTab,
   settingsOpen: boolean,
   hidden?: readonly unknown[],
-  capacity = 4,
+  capacity = PHONE_VISIBLE_TAB_CAPACITY,
 ): NavigationTab | "settings" {
   return settingsOpen || !visibleNavigationTabs(saved, hidden, capacity).includes(selected)
     ? "settings"

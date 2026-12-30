@@ -604,12 +604,12 @@ describe("fork: shared sidebar thread groups", () => {
     const withGroups = applyServerSettingsPatch(DEFAULT_SERVER_SETTINGS, {
       sidebarThreadGroups: [
         { id: " g1 ", name: " Alpha ", threadKeys: ["env:t1", "env:t1", "env:t2"] },
-        { id: "g2", name: "Beta", threadKeys: ["env:t2", "env:t3"] },
+        { id: "g2", name: "Beta", projectId: "p2", threadKeys: ["env:t2", "env:t3"] },
       ],
     });
     expect(withGroups.sidebarThreadGroups).toEqual([
       { id: "g1", name: "Alpha", threadKeys: ["env:t1", "env:t2"] },
-      { id: "g2", name: "Beta", threadKeys: ["env:t3"] },
+      { id: "g2", name: "Beta", projectId: "p2", threadKeys: ["env:t3"] },
     ]);
     const wire = encodeServerSettingsForWire(withGroups);
     expect(decodeTypedServerSettings(wire)).toEqual(withGroups);

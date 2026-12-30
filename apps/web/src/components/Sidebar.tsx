@@ -13,7 +13,7 @@ import {
   arrangeNamedThreadGroups,
   namedThreadGroupForKey,
   partitionCrossFolderThreadGroups,
-  singleEnvironmentIdForThreadKeys,
+  reconcileNamedThreadGroups,
   sliceNamedThreadGroupBlocks,
   threadGroupEnvironmentId,
   threadKeyEnvironmentId,
@@ -184,6 +184,7 @@ import { registerSettleAndAdvance } from "../settleAndAdvance";
 import { resolveThreadActionProjectRef, startNewThreadFromContext } from "../lib/newThreadContext";
 import { useClientSettings } from "../hooks/useSettings";
 import { useSyncedProjectOrder } from "../hooks/useSyncedProjectOrder";
+import { sidebarThreadGroupScope } from "./sidebar/threadGroupScope";
 import { useSyncedThreadGroups } from "../hooks/useSyncedThreadGroups";
 import { useCopyToClipboard } from "../hooks/useCopyToClipboard";
 import { useLocalStorage } from "../hooks/useLocalStorage";
@@ -1378,11 +1379,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const moveProjectToGroup = useUiStateStore((store) => store.moveProjectToGroup);
   const deleteProjectGroup = useUiStateStore((store) => store.deleteProjectGroup);
   const [groupNameRequest, setGroupNameRequest] = useState<ProjectGroupNameRequest | null>(null);
-  const threadGroupsLocal = useUiStateStore((store) => store.threadGroups);
+  const storedThreadGroups = useUiStateStore((store) => store.threadGroups);
   const collapsedThreadGroupIdsList = useUiStateStore((store) => store.collapsedThreadGroupIds);
   const toggleThreadGroupCollapsed = useUiStateStore((store) => store.toggleThreadGroupCollapsed);
-  const { editThreadGroups: persistGroupEdit, canEditThreadGroupEnvironment } =
-    useSyncedThreadGroups();
+  const { planEdit, canEditThreadGroupEnvironment } = useSyncedThreadGroups();
   const [threadGroupNameRequest, setThreadGroupNameRequest] =
     useState<ThreadGroupNameRequest | null>(null);
   const setThreadChildrenExpanded = useUiStateStore((store) => store.setThreadChildrenExpanded);
@@ -1527,6 +1527,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     setThreadSearchOpen(true);
   };
   const threads = useQuietThreadShells(isSearchingThreads);
+  const threadProjectIds = new Map(
+    threads.map(
+      (thread) => [threadShellKey(thread), thread.deletedAt ? null : thread.projectId] as const,
+    ),
+  );
+  // Keep unresolved legacy groups intact in storage until all their members are known.
+  const reconciledGroups = reconcileNamedThreadGroups(storedThreadGroups, threadProjectIds);
+  const threadGroupsLocal = reconciledGroups.filter((group) => group.projectId);
   const agentThreadKeys = usePrimaryAgentThreadKeys();
   const visibleSidebarThreads = isSearchingThreads
     ? threads
@@ -1882,73 +1890,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       })();
     },
   );
-  // A display parent is independent of named membership. Clear it on explicit
-  // membership changes so removing or dissolving a group cannot restore stale nesting.
-  const editThreadGroups = async (edit: NamedThreadGroupEdit) => {
-    const keys =
-      edit.type === "delete"
-        ? (useUiStateStore.getState().threadGroups.find((group) => group.id === edit.id)
-            ?.threadKeys ?? [])
-        : edit.type === "rename"
-          ? []
-          : edit.threadKeys;
-    const linked = keys.flatMap((key) => {
-      const thread = allThreadByKey.get(key);
-      return thread && isGroupedThreadLineage(thread.lineage) ? [thread] : [];
-    });
-    if (linked.length && !checkThreadOperations(linked)) return false;
-    for (const thread of linked) {
-      const result = await setThreadParent(scopeThreadRef(thread.environmentId, thread.id), null);
-      if (result._tag === "Failure") {
-        if (!isAtomCommandInterrupted(result))
-          toastManager.add(
-            stackedThreadToast({
-              type: "error",
-              title: gt`Could not remove thread from its group`,
-              description:
-                thrownErrorMessage(squashAtomCommandFailure(result), m) ?? gt`An error occurred.`,
-            }),
-          );
-        return false;
-      }
-    }
-    persistGroupEdit(edit);
-    return true;
-  };
-  const handleThreadGroupContextMenu = useStableCallback(
-    (
-      threadGroup: NamedThreadGroup,
-      position: { x: number; y: number },
-      source: ContextMenuSource,
-    ) => {
-      if (!canEditThreadGroupEnvironment(threadGroupEnvironmentId(threadGroup))) return;
-      const api = readLocalApi();
-      if (!api) return;
-      void (async () => {
-        const clicked = await settlePromise(() =>
-          api.contextMenu.show(
-            [
-              { id: "rename", label: gt`Rename thread group` },
-              { id: "delete", label: gt`Ungroup`, destructive: true },
-            ],
-            position,
-            source,
-          ),
-        );
-        if (clicked._tag === "Failure") return;
-        if (clicked.value === "rename") {
-          setThreadGroupNameRequest({
-            kind: "rename",
-            groupId: threadGroup.id,
-            name: threadGroup.name,
-          });
-        } else if (clicked.value === "delete") {
-          editThreadGroups({ type: "delete", id: threadGroup.id });
-        }
-      })();
-    },
-  );
-
   const {
     pinnedThreads,
     draggableThreadKeys,
@@ -2013,6 +1954,93 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     threadGroups: threadGroupsLocal,
     collapsedThreadGroupIds: new Set(collapsedThreadGroupIdsList),
   });
+  const groupScope = sidebarThreadGroupScope(
+    reconciledGroups,
+    threadProjectIds,
+    new Set(activeKeys),
+    canEditThreadGroupEnvironment,
+  );
+  const requestThreadGroup = (threadKeys: readonly string[]) => {
+    const target = groupScope.targets(threadKeys);
+    if (target)
+      setThreadGroupNameRequest({ kind: "create", threadKeys, projectId: target.projectId });
+  };
+  const planGroupEdit = useStableCallback((edit: NamedThreadGroupEdit) => {
+    const plan = groupScope.prepare(edit);
+    if (!plan) return null;
+    const persist = planEdit(plan.edit, reconciledGroups);
+    return persist ? { ...plan, persist } : null;
+  });
+  // A display parent is independent of named membership. Clear it on explicit
+  // membership changes so removing or dissolving a group cannot restore stale nesting.
+  const editThreadGroups = useStableCallback(async (edit: NamedThreadGroupEdit) => {
+    const plan = planGroupEdit(edit);
+    if (!plan) return false;
+    const { keys } = plan;
+    const linked = keys.flatMap((key) => {
+      const thread = allThreadByKey.get(key);
+      return thread && isGroupedThreadLineage(thread.lineage) ? [thread] : [];
+    });
+    if (linked.length && !checkThreadOperations(linked)) return false;
+    for (const thread of linked) {
+      const result = await setThreadParent(scopeThreadRef(thread.environmentId, thread.id), null);
+      if (result._tag === "Failure") {
+        if (!isAtomCommandInterrupted(result))
+          toastManager.add(
+            stackedThreadToast({
+              type: "error",
+              title: gt`Could not remove thread from its group`,
+              description:
+                thrownErrorMessage(squashAtomCommandFailure(result), m) ?? gt`An error occurred.`,
+            }),
+          );
+        return false;
+      }
+    }
+    const current = linked.length ? planGroupEdit(plan.edit) : plan;
+    if (
+      !current ||
+      current.keys.length !== keys.length ||
+      !current.keys.every((key, i) => key === keys[i])
+    )
+      return false;
+    current.persist();
+    return true;
+  });
+  const handleThreadGroupContextMenu = useStableCallback(
+    (
+      threadGroup: NamedThreadGroup,
+      position: { x: number; y: number },
+      source: ContextMenuSource,
+    ) => {
+      if (!canEditThreadGroupEnvironment(threadGroupEnvironmentId(threadGroup))) return;
+      const api = readLocalApi();
+      if (!api) return;
+      void (async () => {
+        const clicked = await settlePromise(() =>
+          api.contextMenu.show(
+            [
+              { id: "rename", label: gt`Rename thread group` },
+              { id: "delete", label: gt`Ungroup`, destructive: true },
+            ],
+            position,
+            source,
+          ),
+        );
+        if (clicked._tag === "Failure") return;
+        if (clicked.value === "rename") {
+          setThreadGroupNameRequest({
+            kind: "rename",
+            groupId: threadGroup.id,
+            name: threadGroup.name,
+          });
+        } else if (clicked.value === "delete") {
+          editThreadGroups({ type: "delete", id: threadGroup.id });
+        }
+      })();
+    },
+  );
+
   if (folderOrderOverrideCaughtUp) setFolderOrderOverride(null);
 
   // Ranked across environments as the palette ranks them, so one
@@ -3213,8 +3241,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     return group && !group.threadKeys.includes(activeKey) ? group : null;
   };
   const canJoinGroup = (key: string, group: NamedThreadGroup) => {
-    const env = threadKeyEnvironmentId(key);
-    return env === threadGroupEnvironmentId(group) && canEditThreadGroupEnvironment(env);
+    return groupScope.targets([key])?.groups.some((target) => target.id === group.id) ?? false;
   };
   const leavesNamedGroup = (point: { x: number; y: number }) => {
     const activeKey = contextDragKeyRef.current;
@@ -3589,12 +3616,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const moveThreadIntoProject = async (threadRef: ScopedThreadRef, projectId: ProjectId) => {
     const result = await moveThreadToProject(threadRef, projectId);
     if (result._tag === "Success") {
-      const key = scopedThreadKey(threadRef);
-      if (
-        namedThreadGroupForKey(useUiStateStore.getState().threadGroups, key) &&
-        canEditThreadGroupEnvironment(threadRef.environmentId)
-      )
-        await editThreadGroups({ type: "remove-threads", threadKeys: [key] });
       const paused = result.value.pausedScheduledTasks ?? [];
       if (paused.length > 0) {
         toastManager.add({
@@ -3965,18 +3986,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         const thread = threadByKeyRef.current.get(threadKey);
         return thread ? [thread] : [];
       });
-      const activeSelectedKeys = threadKeys.filter(
-        (threadKey) => sectionByThreadKeyRef.current.get(threadKey) === "active",
-      );
       const groupedSelectedKeys = threadKeys.filter(
         (threadKey) => namedThreadGroupForKey(threadGroupsLocal, threadKey) !== undefined,
       );
-      const selectedEnvId = singleEnvironmentIdForThreadKeys(activeSelectedKeys);
-      const canGroupSelected =
-        selectedEnvId !== null && canEditThreadGroupEnvironment(selectedEnvId);
-      const eligibleGroups = canGroupSelected
-        ? threadGroupsLocal.filter((group) => threadGroupEnvironmentId(group) === selectedEnvId)
-        : [];
+      const selection = groupScope.targets(threadKeys);
+      const canGroupSelected = selection !== null;
+      const eligibleGroups = selection?.groups ?? [];
       const removableGroupedKeys = groupedSelectedKeys.filter((key) =>
         canEditThreadGroupEnvironment(threadKeyEnvironmentId(key)),
       );
@@ -4124,7 +4139,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       if (clicked._tag === "Failure" || clicked.value === null) return;
       if (clicked.value === "thread-group:new") {
         if (canGroupSelected) {
-          setThreadGroupNameRequest({ kind: "create", threadKeys: activeSelectedKeys });
+          requestThreadGroup(threadKeys);
         }
         return;
       }
@@ -4133,7 +4148,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           editThreadGroups({
             type: "add",
             id: clicked.value.slice(THREAD_GROUP_ADD_PREFIX.length),
-            threadKeys: activeSelectedKeys,
+            threadKeys,
           });
           clearSelection();
         }
@@ -4452,12 +4467,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                   if (origin === "child" || !canEditThreadGroupEnvironment(threadEnvId)) {
                     return null;
                   }
+                  const selection = groupScope.targets([threadKey]);
                   return {
                     currentGroup: namedThreadGroupForKey(threadGroupsLocal, threadKey) ?? null,
-                    groups: threadGroupsLocal.filter(
-                      (group) => threadGroupEnvironmentId(group) === threadEnvId,
-                    ),
-                    canAdd: sectionByThreadKeyRef.current.get(threadKey) === "active",
+                    groups: selection?.groups ?? [],
+                    canAdd: selection !== null,
                   };
                 })(),
                 isSnoozed,
@@ -4524,7 +4538,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           return;
         }
         if (clicked.value === "thread-group:new") {
-          setThreadGroupNameRequest({ kind: "create", threadKeys: [threadKey] });
+          requestThreadGroup([threadKey]);
           return;
         }
         if (clicked.value.startsWith(THREAD_GROUP_ADD_PREFIX)) {
@@ -5941,10 +5955,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       <SidebarThreadSelectionBar
         sectionByThreadKey={sectionByThreadKey}
         threadGroups={threadGroupsLocal}
+        targets={groupScope.targets}
         canEditEnvironment={canEditThreadGroupEnvironment}
-        onRequestCreateGroup={(threadKeys) =>
-          setThreadGroupNameRequest({ kind: "create", threadKeys })
-        }
+        onRequestCreateGroup={requestThreadGroup}
         onAddToGroup={(groupId, threadKeys) => {
           editThreadGroups({ type: "add", id: groupId, threadKeys });
           clearSelection();
@@ -5971,6 +5984,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
               id: randomUUID(),
               name,
               threadKeys: request.threadKeys,
+              projectId: request.projectId,
             });
             clearSelection();
           }
